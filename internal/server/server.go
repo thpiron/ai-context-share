@@ -24,11 +24,11 @@ import (
 	"filippo.io/age"
 	"github.com/gin-gonic/gin"
 
-	"ai-context-share/internal/envelope"
-	"ai-context-share/internal/metrics"
-	"ai-context-share/internal/sigauth"
-	"ai-context-share/internal/store"
-	"ai-context-share/internal/version"
+	"github.com/thpiron/ai-context-share/internal/envelope"
+	"github.com/thpiron/ai-context-share/internal/metrics"
+	"github.com/thpiron/ai-context-share/internal/sigauth"
+	"github.com/thpiron/ai-context-share/internal/store"
+	"github.com/thpiron/ai-context-share/internal/version"
 
 	"github.com/prometheus/client_golang/prometheus"
 )

@@ -9,9 +9,9 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"ai-context-share/internal/client"
-	"ai-context-share/internal/ops"
-	"ai-context-share/internal/version"
+	"github.com/thpiron/ai-context-share/internal/client"
+	"github.com/thpiron/ai-context-share/internal/ops"
+	"github.com/thpiron/ai-context-share/internal/version"
 )
 
 // Instructions are sent to the client at initialization.

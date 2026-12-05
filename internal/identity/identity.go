@@ -13,7 +13,7 @@ import (
 
 	"filippo.io/age"
 
-	"ai-context-share/internal/envelope"
+	"github.com/thpiron/ai-context-share/internal/envelope"
 )
 
 // Dir returns the config directory: $ACS_HOME, else <UserConfigDir>/acs.

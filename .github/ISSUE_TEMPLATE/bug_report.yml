@@ -1,0 +1,39 @@
+name: Bug report
+description: Something doesn't work as documented
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Security issue?** Don't file it here: see SECURITY.md and report it privately.
+        Never paste share links, keys, `identity.json` or message content in an issue.
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: Output of `acs --version`, and the server version (its logs show it).
+    validations:
+      required: true
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      options: [acs CLI, MCP server / Claude Desktop extension, Claude Code skill, acs-server, Web pages, Install scripts, Docker image]
+    validations:
+      required: true
+  - type: input
+    id: platform
+    attributes:
+      label: OS and architecture
+      placeholder: macOS 15 arm64, Windows 11 x64, Ubuntu 24.04…
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what you expected
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      render: shell

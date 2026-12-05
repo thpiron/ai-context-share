@@ -15,7 +15,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	"ai-context-share/skill"
+	"github.com/thpiron/ai-context-share/skill"
 )
 
 func newRouter(t *testing.T, cfg Config) (*gin.Engine, *Handler) {
@@ -148,10 +148,12 @@ func TestInstallScript(t *testing.T) {
 		if (name == "without") != strings.Contains(body, "does not offer prebuilt binaries") {
 			t.Errorf("%s: wrong binaries branch", name)
 		}
-		cmd := exec.Command("sh", "-n")
-		cmd.Stdin = strings.NewReader(body)
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Errorf("%s: sh -n: %v %s", name, err, out)
+		if sh, err := exec.LookPath("sh"); err == nil { // absent on some Windows machines
+			cmd := exec.Command(sh, "-n")
+			cmd.Stdin = strings.NewReader(body)
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Errorf("%s: sh -n: %v %s", name, err, out)
+			}
 		}
 		if !strings.Contains(body, "irm $ACS_SERVER/install.ps1 | iex") {
 			t.Errorf("%s: install.sh does not point Windows shells to install.ps1", name)

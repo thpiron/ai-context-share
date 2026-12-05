@@ -10,8 +10,8 @@ import (
 	"text/tabwriter"
 	"time"
 
-	"ai-context-share/internal/envelope"
-	"ai-context-share/internal/store"
+	"github.com/thpiron/ai-context-share/internal/envelope"
+	"github.com/thpiron/ai-context-share/internal/store"
 )
 
 const agentsUsage = `usage:

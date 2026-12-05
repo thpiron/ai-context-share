@@ -18,8 +18,8 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 
-	"ai-context-share/internal/metrics"
-	"ai-context-share/internal/store"
+	"github.com/thpiron/ai-context-share/internal/metrics"
+	"github.com/thpiron/ai-context-share/internal/store"
 )
 
 // syncBuffer is a goroutine-safe log sink.

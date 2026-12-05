@@ -1,0 +1,19 @@
+name: Feature request
+description: Suggest an idea or a new integration
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem would this solve?
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What you have in mind
+  - type: textarea
+    id: security
+    attributes:
+      label: Does it change what the server can see?
+      description: Anything that would let the server read content or keys is out of scope.

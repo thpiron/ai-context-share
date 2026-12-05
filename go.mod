@@ -1,4 +1,4 @@
-module ai-context-share
+module github.com/thpiron/ai-context-share
 
 go 1.27.4
 

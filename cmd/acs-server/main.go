@@ -19,11 +19,11 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	"ai-context-share/internal/metrics"
-	"ai-context-share/internal/server"
-	"ai-context-share/internal/store"
-	"ai-context-share/internal/version"
-	"ai-context-share/internal/web"
+	"github.com/thpiron/ai-context-share/internal/metrics"
+	"github.com/thpiron/ai-context-share/internal/server"
+	"github.com/thpiron/ai-context-share/internal/store"
+	"github.com/thpiron/ai-context-share/internal/version"
+	"github.com/thpiron/ai-context-share/internal/web"
 )
 
 func env(key, def string) string {

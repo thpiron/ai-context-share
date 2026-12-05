@@ -12,9 +12,9 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"ai-context-share/internal/ops"
-	"ai-context-share/internal/server"
-	"ai-context-share/internal/store"
+	"github.com/thpiron/ai-context-share/internal/ops"
+	"github.com/thpiron/ai-context-share/internal/server"
+	"github.com/thpiron/ai-context-share/internal/store"
 )
 
 func startServer(t *testing.T) string {

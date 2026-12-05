@@ -15,7 +15,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/collectors"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 
-	"ai-context-share/internal/store"
+	"github.com/thpiron/ai-context-share/internal/store"
 )
 
 const ns = "acs"

@@ -28,8 +28,8 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	"ai-context-share/internal/mcpb"
-	"ai-context-share/skill"
+	"github.com/thpiron/ai-context-share/internal/mcpb"
+	"github.com/thpiron/ai-context-share/skill"
 )
 
 //go:embed templates static

@@ -1,0 +1,63 @@
+# Builds release archives of acs (the client) and acs-server for GitHub
+# Releases. The Docker image is built by .github/workflows/release.yml.
+version: 2
+
+before:
+  hooks:
+    - go mod download
+    # The server embeds the browser decryptor.
+    - make wasm
+
+builds:
+  - id: acs
+    main: ./cmd/acs
+    binary: acs
+    env: [CGO_ENABLED=0]
+    flags: [-trimpath]
+    ldflags:
+      - -s -w -X github.com/thpiron/ai-context-share/internal/version.Version={{ .Tag }}
+    goos: [linux, darwin, windows]
+    goarch: [amd64, arm64]
+  - id: acs-server
+    main: ./cmd/acs-server
+    binary: acs-server
+    env: [CGO_ENABLED=0]
+    flags: [-trimpath]
+    ldflags:
+      - -s -w -X github.com/thpiron/ai-context-share/internal/version.Version={{ .Tag }}
+    goos: [linux, darwin, windows]
+    goarch: [amd64, arm64]
+
+archives:
+  - id: acs
+    ids: [acs]
+    name_template: "acs_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    formats: [tar.gz]
+    format_overrides:
+      - goos: windows
+        formats: [zip]
+    files: [LICENSE, README.md]
+  - id: acs-server
+    ids: [acs-server]
+    name_template: "acs-server_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    formats: [tar.gz]
+    format_overrides:
+      - goos: windows
+        formats: [zip]
+    files: [LICENSE, README.md]
+
+checksum:
+  name_template: SHA256SUMS
+
+changelog:
+  use: github
+  sort: asc
+  filters:
+    exclude: ["^docs:", "^test:", "^ci:"]
+
+release:
+  prerelease: auto
+  footer: |
+    Container image: `ghcr.io/thpiron/acs-server:{{ .Version }}`
+
+    The binaries are not code-signed. See the README for how to run them on macOS and Windows.

@@ -14,8 +14,8 @@ import (
 	"strings"
 	"time"
 
-	"ai-context-share/internal/identity"
-	"ai-context-share/internal/sigauth"
+	"github.com/thpiron/ai-context-share/internal/identity"
+	"github.com/thpiron/ai-context-share/internal/sigauth"
 )
 
 type Client struct {

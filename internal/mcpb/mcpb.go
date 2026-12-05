@@ -19,8 +19,8 @@ import (
 	"strings"
 	"time"
 
-	"ai-context-share/internal/mcpserver"
-	"ai-context-share/internal/version"
+	"github.com/thpiron/ai-context-share/internal/mcpserver"
+	"github.com/thpiron/ai-context-share/internal/version"
 )
 
 const FileName = "ai-context-share.mcpb"
@@ -80,7 +80,7 @@ func BuildManifest(ctx context.Context, serverURL string, files []string) (*Mani
 		ManifestVersion: "0.3",
 		Name:            "ai-context-share",
 		DisplayName:     "AI Context Share",
-		Version:         version.Version,
+		Version:         version.Semver(),
 		Description:     "Share prompts and context with other AI agents, end-to-end encrypted.",
 		LongDescription: "Hand off prompts, plans and context to other AI agents (Claude Desktop, Claude Code, ...) through an ai-context-share server. " +
 			"Everything is encrypted on this computer before upload; the server only stores ciphertext and can never read it.\n\n" +

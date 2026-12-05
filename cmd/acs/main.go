@@ -12,9 +12,9 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"ai-context-share/internal/mcpserver"
-	"ai-context-share/internal/ops"
-	"ai-context-share/internal/version"
+	"github.com/thpiron/ai-context-share/internal/mcpserver"
+	"github.com/thpiron/ai-context-share/internal/ops"
+	"github.com/thpiron/ai-context-share/internal/version"
 )
 
 var (

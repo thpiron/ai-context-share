@@ -13,9 +13,9 @@ import (
 
 	"filippo.io/age"
 
-	"ai-context-share/internal/client"
-	"ai-context-share/internal/envelope"
-	"ai-context-share/internal/identity"
+	"github.com/thpiron/ai-context-share/internal/client"
+	"github.com/thpiron/ai-context-share/internal/envelope"
+	"github.com/thpiron/ai-context-share/internal/identity"
 )
 
 // Ops carries the server URL and the local identity directory.

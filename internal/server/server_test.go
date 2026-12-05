@@ -19,9 +19,9 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 
-	"ai-context-share/internal/envelope"
-	"ai-context-share/internal/sigauth"
-	"ai-context-share/internal/store"
+	"github.com/thpiron/ai-context-share/internal/envelope"
+	"github.com/thpiron/ai-context-share/internal/sigauth"
+	"github.com/thpiron/ai-context-share/internal/store"
 )
 
 func newTestServer(t *testing.T, cfg Config) *httptest.Server {

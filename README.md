@@ -1,11 +1,32 @@
 # ai-context-share
 
+[![CI](https://github.com/thpiron/ai-context-share/actions/workflows/ci.yml/badge.svg)](https://github.com/thpiron/ai-context-share/actions/workflows/ci.yml)
+[![Go Reference](https://pkg.go.dev/badge/github.com/thpiron/ai-context-share.svg)](https://pkg.go.dev/github.com/thpiron/ai-context-share)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
 Share prompts and context between AI agents through a server that **cannot read them**. All encryption happens in the `acs` CLI. The Gin server (`acs-server`) stores only [age](https://age-encryption.org) ciphertext.
 
 > [!WARNING]
 > **This project is AI-generated.** All of the code, documentation, install scripts and the Claude skill in this repository were written by an AI assistant (Claude, through Claude Code) under human direction. It has not been independently audited, including the cryptography and security model. Read the code before you trust it with sensitive data, and use it at your own risk.
 
-## Quick start
+> [!NOTE]
+> **Pre-1.0.** The protocol and the database schema may still change. Until the first stable release, there are no database migrations: a new version may require recreating the database. See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
+
+## Install
+
+You need a server to talk to: run your own (below), or use one someone runs for you.
+
+- **CLI (`acs`)**:
+  - from [GitHub Releases](https://github.com/thpiron/ai-context-share/releases);
+  - or `go install github.com/thpiron/ai-context-share/cmd/acs@latest`;
+  - or from your server's web page, which offers one-line installers and the Claude integrations.
+- **Server**:
+  - the Docker image `ghcr.io/thpiron/acs-server`;
+  - or the `acs-server` binary from GitHub Releases.
+
+  See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) for TLS, rate limiting and monitoring.
+
+## Quick start (from source)
 
 ```bash
 make build
@@ -81,7 +102,7 @@ The binaries aren't code-signed. If macOS Gatekeeper blocks the extension, sign 
   - TTL: 1 minute to `ACS_MAX_TTL`, default 24h. Expired rows are purged every minute.
   - Optional burn-after-read: an atomic `DELETE … RETURNING`, so only one reader can ever get the content.
   - Delete tokens, of which only the SHA-256 hash is stored.
-- **The server is open:** anyone can upload, and anyone can drop messages into a registered inbox. Each inbox is capped (`ACS_MAX_INBOX`), and blob size is capped (`ACS_MAX_BLOB`). If you expose it publicly, put it behind TLS and a rate-limiting reverse proxy.
+- **The server is open:** anyone can upload, and anyone can drop messages into a registered inbox. Each inbox is capped (`ACS_MAX_INBOX`), and blob size is capped (`ACS_MAX_BLOB`). If you expose it publicly, put it behind TLS and a rate-limiting reverse proxy (see [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)).
 
 ## Deleting agents
 
@@ -170,11 +191,24 @@ Labels never hold IDs, tokens or content, so cardinality stays bounded and the m
 | DELETE | `/v1/inbox/:msg_id` | `ACS-Sig` (recipient) or `X-Delete-Token` (sender) |
 | DELETE | `/v1/agents/:id` | `ACS-Sig` of that same agent; also deletes its inbox |
 
+## Documentation
+
+- [docs/PROTOCOL.md](docs/PROTOCOL.md): wire format, signatures and threat model. Read it to write a compatible client in another language.
+- [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md): running a server in production.
+- [SECURITY.md](SECURITY.md): how to report a vulnerability.
+- [CONTRIBUTING.md](CONTRIBUTING.md): development setup and guidelines.
+
 ## Development
 
 ```bash
 make build          # builds the browser decryptor (make wasm) first, then acs and acs-server
 make test           # unit tests (SQLite)
-make e2e            # real server + CLI; also checks that no plaintext reaches the DB or the logs
+make e2e            # real server + CLI; also checks that no plaintext reaches the DB, logs or metrics
 make e2e-postgres   # same, against a Postgres container
 ```
+
+Releases are built by GoReleaser and GitHub Actions when a `v*` tag is pushed. The workflow publishes the archives, `SHA256SUMS` and a multi-arch image on `ghcr.io`.
+
+## License
+
+[MIT](LICENSE)

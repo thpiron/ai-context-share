@@ -1,9 +1,11 @@
 .PHONY: build wasm dist test e2e e2e-postgres install install-skill docker clean
 
+VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
+LDFLAGS := -s -w -X github.com/thpiron/ai-context-share/internal/version.Version=$(VERSION)
 PLATFORMS := linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64
 
 build: wasm
-	go build -o bin/ ./cmd/acs ./cmd/acs-server
+	go build -trimpath -ldflags="$(LDFLAGS)" -o bin/ ./cmd/acs ./cmd/acs-server
 
 # Browser decryptor for the share page, embedded into acs-server.
 wasm:
@@ -16,7 +18,7 @@ dist:
 	@for p in $(PLATFORMS); do \
 	  os=$${p%/*}; arch=$${p#*/}; ext=; [ $$os = windows ] && ext=.exe; \
 	  echo "acs-$$os-$$arch$$ext"; \
-	  CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch go build -trimpath -ldflags="-s -w" -o dist/acs-$$os-$$arch$$ext ./cmd/acs || exit 1; \
+	  CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch go build -trimpath -ldflags="$(LDFLAGS)" -o dist/acs-$$os-$$arch$$ext ./cmd/acs || exit 1; \
 	done
 
 test:

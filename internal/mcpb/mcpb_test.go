@@ -14,7 +14,7 @@ import (
 	"strings"
 	"testing"
 
-	"ai-context-share/internal/mcpserver"
+	"github.com/thpiron/ai-context-share/internal/mcpserver"
 )
 
 // fakeDist writes stand-in binaries: shell scripts that echo their name.
