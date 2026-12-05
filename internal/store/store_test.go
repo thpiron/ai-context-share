@@ -127,14 +127,14 @@ func TestMessages(t *testing.T) {
 			if err != nil || a.AgeRecipient != "age1bob" {
 				t.Fatalf("agent: %v %+v", err, a)
 			}
-			put := func(id string, burn bool) {
-				if err := s.PutMessage(ctx, NewBlob{ID: id, AgentID: "bob", Ciphertext: []byte("ct"), DeleteTokenHash: hash(id), Burn: burn, CreatedAt: now, ExpiresAt: now.Add(time.Hour)}); err != nil {
+			put := func(id string) {
+				if err := s.PutMessage(ctx, NewBlob{ID: id, AgentID: "bob", Ciphertext: []byte("ct"), DeleteTokenHash: hash(id), CreatedAt: now, ExpiresAt: now.Add(time.Hour)}); err != nil {
 					t.Fatal(err)
 				}
 			}
-			put("m1", false)
-			put("m2", true)
-			put("m3", false)
+			put("m1")
+			put("m2")
+			put("m3")
 			list, err := s.ListMessages(ctx, "bob", now)
 			if err != nil || len(list) != 3 || list[0].Size != 2 {
 				t.Fatalf("list: %v %+v", err, list)
@@ -145,11 +145,14 @@ func TestMessages(t *testing.T) {
 			if _, err := s.GetMessage(ctx, "carol", "m1", now); !errors.Is(err, ErrNotFound) {
 				t.Fatalf("carol read bob's message: %v", err)
 			}
-			if _, err := s.GetMessage(ctx, "bob", "m2", now); err != nil {
-				t.Fatal(err)
+			// Reading never deletes a message: the recipient does, after reading.
+			for range 2 {
+				if b, err := s.GetMessage(ctx, "bob", "m2", now); err != nil || b.AgentID != "bob" {
+					t.Fatalf("read m2: %v %+v", err, b)
+				}
 			}
-			if _, err := s.GetMessage(ctx, "bob", "m2", now); !errors.Is(err, ErrNotFound) {
-				t.Fatalf("burned message read twice: %v", err)
+			if err := s.DeleteMessage(ctx, "m2", "bob", nil); err != nil {
+				t.Fatal(err)
 			}
 			if err := s.DeleteMessage(ctx, "m1", "carol", nil); !errors.Is(err, ErrNotFound) {
 				t.Fatalf("carol deleted bob's message: %v", err)

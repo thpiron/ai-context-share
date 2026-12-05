@@ -61,11 +61,10 @@ type Blob struct {
 }
 
 type MessageMeta struct {
-	ID            string    `json:"id"`
-	Size          int       `json:"size"`
-	BurnAfterRead bool      `json:"burn_after_read"`
-	CreatedAt     time.Time `json:"created_at"`
-	ExpiresAt     time.Time `json:"expires_at"`
+	ID        string    `json:"id"`
+	Size      int       `json:"size"`
+	CreatedAt time.Time `json:"created_at"`
+	ExpiresAt time.Time `json:"expires_at"`
 }
 
 type Agent struct {

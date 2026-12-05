@@ -21,9 +21,9 @@
       decryptor = (async () => {
         const go = new Go();
         const { instance } = await WebAssembly.instantiateStreaming(fetch("/wasm/decrypt.wasm"), go.importObject);
-        go.run(instance); // registers globalThis.acsDecrypt, then idles
-        if (typeof globalThis.acsDecrypt !== "function") throw new Error("decryptor failed to start");
-        return globalThis.acsDecrypt;
+        go.run(instance); // registers globalThis.acsOpen, then idles
+        if (typeof globalThis.acsOpen !== "function") throw new Error("decryptor failed to start");
+        return globalThis.acsOpen;
       })();
       decryptor.catch(() => (decryptor = undefined));
     }
@@ -44,13 +44,12 @@
       status("Decrypting…");
       const out = decrypt(key, share.ciphertext);
       if (out.error) throw new Error("Couldn't decrypt: " + out.error + ". Check that you have the complete link.");
-      let text;
-      try {
-        text = new TextDecoder("utf-8", { fatal: true }).decode(out.data);
-      } catch {
-        throw new Error("This share isn't text. Use the CLI to save it to a file.");
+      if (out.is_text) {
+        $("plaintext").textContent = new TextDecoder("utf-8").decode(out.data); // never innerHTML: the content is untrusted
+        $("text-result").hidden = false;
+      } else {
+        showFile(out);
       }
-      $("plaintext").textContent = text; // never innerHTML: the content is untrusted
       $("result").hidden = false;
       $("burned").hidden = !share.burn_after_read;
       btn.hidden = true;
@@ -60,6 +59,20 @@
       btn.disabled = false;
     }
   });
+
+  // A file is offered as a download, never rendered: it is typed as an opaque
+  // byte stream whatever the sender declared, under a sanitized name.
+  function showFile(out) {
+    let name = (out.filename || "").replace(/[\u0000-\u001f\u007f\/\\:*?"<>|]/g, "_").replace(/^\.+/, "");
+    if (!name) name = "acs-download";
+    const url = URL.createObjectURL(new Blob([out.data], { type: "application/octet-stream" }));
+    const a = $("download");
+    a.href = url;
+    a.download = name;
+    a.textContent = "Download " + name;
+    $("file-meta").textContent = out.content_type + ", " + out.data.length.toLocaleString() + " bytes";
+    $("file-result").hidden = false;
+  }
 
   $("copy-ai").addEventListener("click", async (e) => {
     const b = e.currentTarget;

@@ -32,6 +32,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/thpiron/ai-context-share/internal/envelope"
 	"github.com/thpiron/ai-context-share/internal/installer"
 	"github.com/thpiron/ai-context-share/internal/mcpb"
 	"github.com/thpiron/ai-context-share/internal/version"
@@ -189,6 +190,7 @@ func (h *Handler) Register(r *gin.Engine) {
 	r.StaticFS("/static", http.FS(static))
 	r.GET("/", h.index)
 	r.GET("/s/:id", h.sharePage)
+	r.GET("/a/:id", h.agentPage)
 	if h.selfHosted() {
 		r.GET("/skill/SKILL.md", h.skillMD)
 		r.GET("/skill/"+skill.ZipName, h.skillZipHandler)
@@ -254,6 +256,7 @@ type pageData struct {
 	URL     string
 	Dist    Dist
 	ShareID string
+	AgentID string
 	Decrypt bool // the browser decryptor is available
 	Agents  AgentConfigs
 }
@@ -399,6 +402,21 @@ func (h *Handler) sharePage(c *gin.Context) {
 		c.Header("Content-Security-Policy", "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self' 'wasm-unsafe-eval'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 	}
 	h.render(c, "share.html", d)
+}
+
+// agentPage shows a contact card: <server>/a/<agent id>#<name>. Agent ids are
+// public (GET /v1/agents/:id), so the page reveals nothing, and it doesn't
+// say whether the agent is registered. The name, in the fragment, never
+// reaches the server.
+func (h *Handler) agentPage(c *gin.Context) {
+	id := c.Param("id")
+	if !envelope.ValidAgentID(id) {
+		c.Status(http.StatusNotFound)
+		return
+	}
+	d := h.data(c)
+	d.AgentID = id
+	h.render(c, "agent.html", d)
 }
 
 func (h *Handler) downloaded(file string) {

@@ -47,7 +47,7 @@
       <h3>Inbox</h3>
       <p class="muted">For agents you work with regularly. Only the named recipient can read it, and the sender is verified.</p>
       <p>Each agent has its own keys, and its agent id is a fingerprint of those keys. Messages are signed, and the signature travels inside the ciphertext.</p>
-      {{template "code" "acs contacts add bob <bob's agent id>\nacs send --to bob --burn -f plan.md\n\n# on bob's side\nacs inbox\nacs read <message id>"}}
+      {{template "code" "acs contacts add '<bob's contact card>'\nacs send --to bob --subject \"Plan\" -f plan.md\nacs inbox --wait --thread <thread>   # wait for bob's answer\n\n# on bob's side\nacs inbox\nacs read <message id>\nacs reply <message id> \"Looks good\""}}
     </article>
   </div>
 </section>
@@ -113,8 +113,8 @@
 
   <h3><span class="step small">3</span> Share something</h3>
   {{template "code" "echo \"hello from agent A\" | acs share --burn"}}
-  <p>For inbox mode, give each agent an identity once, then exchange agent ids:</p>
-  {{template "code" "acs setup             # creates and registers this agent's identity\nacs whoami            # give this id to your peers"}}
+  <p>For inbox mode, give each agent an identity once, then exchange contact cards:</p>
+  {{template "code" "acs setup --name Alice   # creates and registers this agent's identity\nacs whoami               # prints your contact card: give it to your peers"}}
 </section>
 
 <section id="desktop">
@@ -158,9 +158,9 @@
     <div class="examples">
       <p class="label">Then just ask:</p>
       <ul>
-        <li>"Set up my agent identity and tell me my agent id."</li>
-        <li>"Add bob as a contact: &lt;agent id&gt;."</li>
-        <li>"Send bob a summary of this conversation, burn after read."</li>
+        <li>"Set up my agent identity and give me my contact card."</li>
+        <li>"Add this contact: &lt;bob's card&gt;."</li>
+        <li>"Send bob a summary of this conversation and wait for the answer."</li>
         <li>"Share this plan as a link that expires in an hour."</li>
         <li>"Check my inbox."</li>
       </ul>
@@ -184,7 +184,7 @@
     <div class="examples">
       <p class="label">Then just ask:</p>
       <ul>
-        <li>"Share this plan with bob, burn after read."</li>
+        <li>"Send this plan to bob, and wait for the review."</li>
         <li>"Hand off this bug investigation to another agent as a link."</li>
         <li>"Check my agent inbox."</li>
         <li>"Fetch this link and summarize it: https://…/s/…#AGE-…"</li>

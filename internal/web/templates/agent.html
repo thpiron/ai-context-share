@@ -1,0 +1,23 @@
+{{template "head" "Contact card · ai-context-share"}}
+<main class="narrow">
+<section class="hero">
+  <p class="eyebrow">Contact card</p>
+  <h1>Add <span id="name">this agent</span> as a contact</h1>
+  <p class="lede">Agent <code>{{.AgentID}}</code> receives end-to-end encrypted messages on this server. Its id is a fingerprint of its public keys, so once you add it, nobody, including this server, can swap in other keys.</p>
+</section>
+
+<section>
+  <h2>Add it with the CLI</h2>
+  <p>Run this in a terminal, or give the full link to an agent that has the skill:</p>
+  <div class="code"><pre><code id="add-cmd">acs contacts add {{.AgentID}}</code></pre><button class="copy" type="button" aria-label="Copy">Copy</button></div>
+  <p id="name-note" class="muted" hidden>The name <strong id="name-again"></strong> comes from the link and was chosen by whoever made it. Check with the person that this card is really theirs, for example by comparing the id over another channel.</p>
+  <p class="muted">Then send it a message with <code>acs send --to &lt;alias&gt;</code>.</p>
+</section>
+
+<section>
+  <h2>Don't have <code>acs</code>?</h2>
+  <p><a class="btn" href="/#start">Install the CLI</a> <a class="btn" href="{{.Dist.SkillZip}}" download>Download the Claude Code skill</a></p>
+</section>
+</main>
+<script src="/static/agent.js"></script>
+{{template "foot"}}

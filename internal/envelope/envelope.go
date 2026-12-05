@@ -8,17 +8,11 @@ import (
 	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/base32"
-	"encoding/base64"
-	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/url"
-	"slices"
-	"strconv"
 	"strings"
-	"time"
 
 	"filippo.io/age"
 )
@@ -105,89 +99,4 @@ func ValidAgentID(s string) bool {
 		}
 	}
 	return true
-}
-
-// Message is the plaintext of an inbox message. It is only ever transmitted
-// inside an age ciphertext, so the server never learns the sender.
-type Message struct {
-	V                int      `json:"v"`
-	From             string   `json:"from"`
-	FromSignPub      []byte   `json:"from_sign_pub"`
-	FromAgeRecipient string   `json:"from_age_recipient"`
-	To               []string `json:"to"`
-	Created          int64    `json:"created"`
-	Content          string   `json:"content"`
-	Sig              []byte   `json:"sig"`
-}
-
-func (m *Message) signedBytes() []byte {
-	sum := sha256.Sum256([]byte(m.Content))
-	return []byte(strings.Join([]string{
-		"acs-msg-v1",
-		m.From,
-		base64.StdEncoding.EncodeToString(m.FromSignPub),
-		m.FromAgeRecipient,
-		strings.Join(m.To, ","),
-		strconv.FormatInt(m.Created, 10),
-		hex.EncodeToString(sum[:]),
-	}, "\n"))
-}
-
-// Sender is the minimal identity needed to sign a message.
-type Sender struct {
-	SignKey ed25519.PrivateKey
-	AgeID   *age.X25519Identity
-}
-
-func (s Sender) ID() string {
-	return AgentID(s.SignKey.Public().(ed25519.PublicKey), s.AgeID.Recipient().String())
-}
-
-// SealMessage signs content from sender and encrypts it to all recipients.
-// toIDs must be the agent ids matching recipients, in any order.
-func SealMessage(sender Sender, toIDs []string, recipients []age.Recipient, content string, now time.Time) ([]byte, error) {
-	m := Message{
-		V:                1,
-		From:             sender.ID(),
-		FromSignPub:      sender.SignKey.Public().(ed25519.PublicKey),
-		FromAgeRecipient: sender.AgeID.Recipient().String(),
-		To:               slices.Sorted(slices.Values(toIDs)),
-		Created:          now.Unix(),
-		Content:          content,
-	}
-	m.Sig = ed25519.Sign(sender.SignKey, m.signedBytes())
-	pt, err := json.Marshal(m)
-	if err != nil {
-		return nil, err
-	}
-	return Encrypt(pt, recipients...)
-}
-
-// OpenMessage decrypts a message for selfID and verifies the sender's
-// signature, fingerprint and that selfID is an intended recipient.
-func OpenMessage(ciphertext []byte, selfID string, identity age.Identity) (*Message, error) {
-	pt, err := Decrypt(ciphertext, identity)
-	if err != nil {
-		return nil, fmt.Errorf("envelope: decrypt: %w", err)
-	}
-	var m Message
-	if err := json.Unmarshal(pt, &m); err != nil {
-		return nil, fmt.Errorf("envelope: malformed message: %w", err)
-	}
-	if m.V != 1 {
-		return nil, fmt.Errorf("envelope: unsupported message version %d", m.V)
-	}
-	if len(m.FromSignPub) != ed25519.PublicKeySize {
-		return nil, errors.New("envelope: bad sender key")
-	}
-	if AgentID(m.FromSignPub, m.FromAgeRecipient) != m.From {
-		return nil, errors.New("envelope: sender id does not match sender keys")
-	}
-	if !ed25519.Verify(m.FromSignPub, m.signedBytes(), m.Sig) {
-		return nil, errors.New("envelope: invalid sender signature")
-	}
-	if !slices.Contains(m.To, selfID) {
-		return nil, errors.New("envelope: message was not addressed to this agent")
-	}
-	return &m, nil
 }

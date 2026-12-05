@@ -3,21 +3,23 @@
 // Command acs-wasm is the browser decryptor used by the share page. It is
 // compiled to WebAssembly and exposes one function to JavaScript:
 //
-//	acsDecrypt(key: string, ciphertextBase64: string) -> {data: Uint8Array} | {error: string}
+//	acsOpen(key: string, ciphertextBase64: string)
+//	  -> {data: Uint8Array, content_type: string, filename: string} | {error: string}
 //
 // The key comes from the URL fragment and never leaves the browser.
 package main
 
 import (
-	"bytes"
 	"encoding/base64"
-	"io"
+	"strings"
 	"syscall/js"
 
 	"filippo.io/age"
+
+	"github.com/thpiron/ai-context-share/internal/envelope"
 )
 
-func decrypt(key, ctB64 string) ([]byte, error) {
+func open(key, ctB64 string) (*envelope.Payload, error) {
 	id, err := age.ParseX25519Identity(key)
 	if err != nil {
 		return nil, err
@@ -26,25 +28,21 @@ func decrypt(key, ctB64 string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	r, err := age.Decrypt(bytes.NewReader(ct), id)
-	if err != nil {
-		return nil, err
-	}
-	return io.ReadAll(r)
+	return envelope.OpenPayload(ct, id)
 }
 
 func main() {
-	js.Global().Set("acsDecrypt", js.FuncOf(func(_ js.Value, args []js.Value) any {
+	js.Global().Set("acsOpen", js.FuncOf(func(_ js.Value, args []js.Value) any {
 		if len(args) != 2 || args[0].Type() != js.TypeString || args[1].Type() != js.TypeString {
-			return map[string]any{"error": "acsDecrypt(key, ciphertextBase64)"}
+			return map[string]any{"error": "acsOpen(key, ciphertextBase64)"}
 		}
-		pt, err := decrypt(args[0].String(), args[1].String())
+		p, err := open(args[0].String(), args[1].String())
 		if err != nil {
-			return map[string]any{"error": err.Error()}
+			return map[string]any{"error": strings.TrimPrefix(err.Error(), "envelope: ")}
 		}
-		out := js.Global().Get("Uint8Array").New(len(pt))
-		js.CopyBytesToJS(out, pt)
-		return map[string]any{"data": out}
+		out := js.Global().Get("Uint8Array").New(len(p.Content))
+		js.CopyBytesToJS(out, p.Content)
+		return map[string]any{"data": out, "content_type": p.ContentType, "filename": p.Filename, "is_text": p.IsText()}
 	}))
 	select {}
 }

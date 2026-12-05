@@ -7,11 +7,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
+	"net/url"
 	"sort"
+	"strings"
 	"time"
-
-	"filippo.io/age"
+	"unicode"
 
 	"github.com/thpiron/ai-context-share/internal/client"
 	"github.com/thpiron/ai-context-share/internal/envelope"
@@ -22,6 +22,7 @@ import (
 type Ops struct {
 	Server string
 	Dir    string
+	now    func() time.Time
 }
 
 // New uses identity.Dir() ($ACS_HOME or <config dir>/acs).
@@ -30,10 +31,17 @@ func New(server string) (*Ops, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Ops{Server: server, Dir: dir}, nil
+	return &Ops{Server: server, Dir: dir, now: time.Now}, nil
 }
 
 func (o *Ops) identity() (*identity.Identity, error) { return identity.Load(o.Dir) }
+
+func (o *Ops) clock() time.Time {
+	if o.now == nil {
+		return time.Now()
+	}
+	return o.now()
+}
 
 // --- link mode ---
 
@@ -43,14 +51,17 @@ type ShareResult struct {
 	DeleteToken   string    `json:"delete_token"`
 	ExpiresAt     time.Time `json:"expires_at"`
 	BurnAfterRead bool      `json:"burn_after_read"`
+	ContentType   string    `json:"content_type"`
+	Filename      string    `json:"filename,omitempty"`
+	Size          int       `json:"size"`
 }
 
-func (o *Ops) Share(ctx context.Context, content []byte, ttl time.Duration, burn bool) (*ShareResult, error) {
+func (o *Ops) Share(ctx context.Context, c Content, ttl time.Duration, burn bool) (*ShareResult, error) {
 	key, err := envelope.NewLinkKey()
 	if err != nil {
 		return nil, err
 	}
-	ct, err := envelope.Encrypt(content, key.Recipient())
+	ct, err := envelope.SealPayload(c.payload(), key.Recipient())
 	if err != nil {
 		return nil, err
 	}
@@ -58,12 +69,13 @@ func (o *Ops) Share(ctx context.Context, content []byte, ttl time.Duration, burn
 	if err != nil {
 		return nil, err
 	}
-	return &ShareResult{Link: envelope.FormatLink(o.Server, res.ID, key), ID: res.ID, DeleteToken: res.DeleteToken, ExpiresAt: res.ExpiresAt, BurnAfterRead: burn}, nil
+	return &ShareResult{Link: envelope.FormatLink(o.Server, res.ID, key), ID: res.ID, DeleteToken: res.DeleteToken,
+		ExpiresAt: res.ExpiresAt, BurnAfterRead: burn, ContentType: c.ContentType, Filename: c.Filename, Size: len(c.Data)}, nil
 }
 
 type FetchResult struct {
-	ID        string    `json:"id"`
-	Content   string    `json:"content"`
+	ID string `json:"id"`
+	Received
 	Burned    bool      `json:"burned"`
 	ExpiresAt time.Time `json:"expires_at"`
 }
@@ -83,11 +95,11 @@ func (o *Ops) Fetch(ctx context.Context, link string) (*FetchResult, error) {
 		}
 		return nil, err
 	}
-	pt, err := envelope.Decrypt(b.Ciphertext, key)
+	p, err := envelope.OpenPayload(b.Ciphertext, key)
 	if err != nil {
-		return nil, fmt.Errorf("decrypt: %w", err)
+		return nil, err
 	}
-	return &FetchResult{ID: id, Content: string(pt), Burned: b.BurnAfterRead, ExpiresAt: b.ExpiresAt}, nil
+	return &FetchResult{ID: id, Received: received(p), Burned: b.BurnAfterRead, ExpiresAt: b.ExpiresAt}, nil
 }
 
 // DeleteShare accepts a full link or a bare id (on o.Server).
@@ -103,6 +115,8 @@ func (o *Ops) DeleteShare(ctx context.Context, linkOrID, token string) (string, 
 
 type IdentityInfo struct {
 	AgentID      string `json:"agent_id"`
+	Name         string `json:"name,omitempty"`
+	Card         string `json:"card"`
 	AgeRecipient string `json:"age_recipient"`
 	Dir          string `json:"dir"`
 	Server       string `json:"server,omitempty"`
@@ -110,15 +124,27 @@ type IdentityInfo struct {
 	Registered   bool   `json:"registered,omitempty"`
 }
 
-func (o *Ops) Init() (*IdentityInfo, error) {
+func (o *Ops) info(id *identity.Identity) *IdentityInfo {
+	return &IdentityInfo{AgentID: id.ID(), Name: id.Name, Card: identity.FormatCard(o.Server, id.ID(), id.Name),
+		AgeRecipient: id.AgeRecipient(), Dir: o.Dir}
+}
+
+// Init creates an identity, with an optional name.
+func (o *Ops) Init(name string) (*IdentityInfo, error) {
+	if err := identity.CheckName(name); err != nil {
+		return nil, err
+	}
 	id, err := identity.Generate()
 	if err != nil {
 		return nil, err
 	}
+	id.Name = name
 	if err := identity.Save(o.Dir, id); err != nil {
 		return nil, err
 	}
-	return &IdentityInfo{AgentID: id.ID(), AgeRecipient: id.AgeRecipient(), Dir: o.Dir, Created: true}, nil
+	info := o.info(id)
+	info.Created = true
+	return info, nil
 }
 
 func (o *Ops) Register(ctx context.Context) (*IdentityInfo, error) {
@@ -133,20 +159,26 @@ func (o *Ops) Register(ctx context.Context) (*IdentityInfo, error) {
 	if a.ID != id.ID() {
 		return nil, fmt.Errorf("server returned id %s, expected %s", a.ID, id.ID())
 	}
-	return &IdentityInfo{AgentID: a.ID, AgeRecipient: id.AgeRecipient(), Dir: o.Dir, Server: o.Server, Registered: true}, nil
+	info := o.info(id)
+	info.Server, info.Registered = o.Server, true
+	return info, nil
 }
 
-// Setup creates an identity if there is none, then registers it. Safe to
-// call repeatedly.
-func (o *Ops) Setup(ctx context.Context) (*IdentityInfo, error) {
+// Setup creates an identity if there is none, sets its name if name isn't
+// empty, then registers it. Safe to call repeatedly.
+func (o *Ops) Setup(ctx context.Context, name string) (*IdentityInfo, error) {
 	created := false
 	if _, err := o.identity(); errors.Is(err, identity.ErrNoIdentity) {
-		if _, err := o.Init(); err != nil {
+		if _, err := o.Init(name); err != nil {
 			return nil, err
 		}
 		created = true
 	} else if err != nil {
 		return nil, err
+	} else if name != "" {
+		if _, err := identity.SetName(o.Dir, name); err != nil {
+			return nil, err
+		}
 	}
 	info, err := o.Register(ctx)
 	if err != nil {
@@ -154,6 +186,16 @@ func (o *Ops) Setup(ctx context.Context) (*IdentityInfo, error) {
 	}
 	info.Created = created
 	return info, nil
+}
+
+// SetName changes the name declared in the messages this agent sends. It is
+// local: nothing is sent to the server.
+func (o *Ops) SetName(name string) (*IdentityInfo, error) {
+	id, err := identity.SetName(o.Dir, name)
+	if err != nil {
+		return nil, err
+	}
+	return o.info(id), nil
 }
 
 type UnregisterResult struct {
@@ -196,7 +238,26 @@ func (o *Ops) Whoami() (*IdentityInfo, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &IdentityInfo{AgentID: id.ID(), AgeRecipient: id.AgeRecipient(), Dir: o.Dir}, nil
+	return o.info(id), nil
+}
+
+// ExportIdentity returns the identity and contacts, encrypted with passphrase.
+func (o *Ops) ExportIdentity(passphrase []byte) ([]byte, error) {
+	return identity.Export(o.Dir, passphrase)
+}
+
+type ImportResult struct {
+	IdentityInfo
+	ContactsAdded int `json:"contacts_added"`
+}
+
+// ImportIdentity restores an export made by ExportIdentity.
+func (o *Ops) ImportIdentity(data, passphrase []byte, force bool) (*ImportResult, error) {
+	res, err := identity.Import(o.Dir, data, passphrase, force)
+	if err != nil {
+		return nil, err
+	}
+	return &ImportResult{IdentityInfo: *o.info(res.Identity), ContactsAdded: res.ContactsAdded}, nil
 }
 
 // --- contacts ---
@@ -206,22 +267,86 @@ type Contact struct {
 	AgentID string `json:"agent_id"`
 }
 
-func (o *Ops) ContactsAdd(alias, agentID string) error {
-	if !envelope.ValidAgentID(agentID) {
-		return fmt.Errorf("%q is not a valid agent id", agentID)
+type ContactAdded struct {
+	Contact
+	Warnings []string `json:"warnings,omitempty"`
+}
+
+// ContactsAdd pins a contact. ref is a contact card or an agent id; alias may
+// be empty for a card that carries a name. The agent's keys are looked up
+// and checked against its id when the server knows it.
+func (o *Ops) ContactsAdd(ctx context.Context, alias, ref string) (*ContactAdded, error) {
+	server, agentID, name, err := identity.ParseCard(ref)
+	if err != nil {
+		return nil, err
 	}
-	if alias == "" || envelope.ValidAgentID(alias) {
-		return errors.New("alias must be non-empty and must not look like an agent id")
+	if alias == "" {
+		if alias = Slug(name); alias == "" {
+			return nil, errors.New("give an alias for this contact, e.g. `acs contacts add bob <id>`")
+		}
+	}
+	if envelope.ValidAgentID(alias) || alias != strings.TrimSpace(alias) || alias == "" {
+		return nil, errors.New("alias must be non-empty, without surrounding spaces, and must not look like an agent id")
+	}
+	if err := envelope.CheckText("alias", alias, envelope.MaxName); err != nil {
+		return nil, err
+	}
+	res := &ContactAdded{Contact: Contact{Alias: alias, AgentID: agentID}}
+	if server != "" && !sameServer(server, o.Server) {
+		res.Warnings = append(res.Warnings, fmt.Sprintf("this card is for %s, but acs uses %s: messages only reach agents on the same server", server, o.Server))
+	}
+	a, err := client.New(o.Server, nil).GetAgent(ctx, agentID)
+	switch {
+	case client.IsNotFound(err):
+		res.Warnings = append(res.Warnings, "this agent isn't registered on "+o.Server+" yet: messages to it will fail until it runs `acs setup`")
+	case err != nil:
+		res.Warnings = append(res.Warnings, "couldn't check the agent on the server: "+err.Error())
+	case envelope.AgentID(a.SignPub, a.AgeRecipient) != agentID:
+		return nil, fmt.Errorf("server returned keys that do not match agent id %s", agentID)
 	}
 	cs, err := identity.LoadContacts(o.Dir)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if old, ok := cs[alias]; ok && old != agentID {
-		return fmt.Errorf("alias %q already pinned to %s; remove it first", alias, old)
+		return nil, fmt.Errorf("alias %q already pinned to %s; remove it first", alias, old)
 	}
 	cs[alias] = agentID
-	return identity.SaveContacts(o.Dir, cs)
+	return res, identity.SaveContacts(o.Dir, cs)
+}
+
+func sameServer(a, b string) bool {
+	ua, err1 := url.Parse(a)
+	ub, err2 := url.Parse(b)
+	if err1 != nil || err2 != nil {
+		return a == b
+	}
+	return strings.EqualFold(ua.Host, ub.Host) && strings.TrimRight(ua.Path, "/") == strings.TrimRight(ub.Path, "/")
+}
+
+// Slug turns a self-declared name into an alias: lower case letters, digits,
+// "-" and "_". "Alice B." becomes "alice-b".
+func Slug(name string) string {
+	var b strings.Builder
+	dash := false
+	for _, r := range strings.ToLower(name) {
+		switch {
+		case r < unicode.MaxASCII && (unicode.IsLetter(r) || unicode.IsDigit(r)) || r == '_':
+			b.WriteRune(r)
+			dash = false
+		case !dash && b.Len() > 0:
+			b.WriteByte('-')
+			dash = true
+		}
+	}
+	s := strings.TrimRight(b.String(), "-")
+	if len(s) > 32 {
+		s = strings.TrimRight(s[:32], "-")
+	}
+	if envelope.ValidAgentID(s) {
+		return ""
+	}
+	return s
 }
 
 func (o *Ops) ContactsRemove(alias string) error {
@@ -249,87 +374,6 @@ func (o *Ops) ContactsList() ([]Contact, error) {
 	return out, nil
 }
 
-// --- inbox mode ---
-
-type Delivery struct {
-	To          string    `json:"to"`
-	MessageID   string    `json:"message_id"`
-	DeleteToken string    `json:"delete_token"`
-	ExpiresAt   time.Time `json:"expires_at"`
-}
-
-type SendResult struct {
-	From      string     `json:"from"`
-	Delivered []Delivery `json:"delivered"`
-}
-
-// Send signs content, encrypts it once to every recipient and drops a copy in
-// each inbox. Recipients are aliases or agent ids.
-func (o *Ops) Send(ctx context.Context, to []string, content string, ttl time.Duration, burn bool) (*SendResult, error) {
-	self, err := o.identity()
-	if err != nil {
-		return nil, err
-	}
-	if len(to) == 0 {
-		return nil, errors.New("no recipients")
-	}
-	cs, err := identity.LoadContacts(o.Dir)
-	if err != nil {
-		return nil, err
-	}
-	cl := client.New(o.Server, self)
-	var ids []string
-	var recips []age.Recipient
-	for _, t := range to {
-		aid, err := cs.Resolve(t)
-		if err != nil {
-			return nil, err
-		}
-		if slices.Contains(ids, aid) {
-			continue
-		}
-		a, err := cl.GetAgent(ctx, aid)
-		if err != nil {
-			return nil, fmt.Errorf("lookup %s: %w", t, err)
-		}
-		// The id is a fingerprint of the keys: refuse substituted keys.
-		if envelope.AgentID(a.SignPub, a.AgeRecipient) != aid {
-			return nil, fmt.Errorf("server returned keys that do not match agent id %s", aid)
-		}
-		r, err := age.ParseX25519Recipient(a.AgeRecipient)
-		if err != nil {
-			return nil, err
-		}
-		ids = append(ids, aid)
-		recips = append(recips, r)
-	}
-	ct, err := envelope.SealMessage(self.Sender(), ids, recips, content, time.Now())
-	if err != nil {
-		return nil, err
-	}
-	out := &SendResult{From: self.ID()}
-	for _, aid := range ids {
-		res, err := cl.PostMessage(ctx, aid, ct, client.BlobOptions{TTL: ttl, Burn: burn})
-		if err != nil {
-			return out, fmt.Errorf("deliver to %s: %w", aid, err)
-		}
-		out.Delivered = append(out.Delivered, Delivery{aid, res.ID, res.DeleteToken, res.ExpiresAt})
-	}
-	return out, nil
-}
-
-func (o *Ops) Inbox(ctx context.Context) ([]client.MessageMeta, error) {
-	self, err := o.identity()
-	if err != nil {
-		return nil, err
-	}
-	list, err := client.New(o.Server, self).ListInbox(ctx)
-	if list == nil {
-		list = []client.MessageMeta{}
-	}
-	return list, o.explain(err)
-}
-
 // explain turns "unknown agent" into advice: the server may have deleted
 // this agent after a long idle period, or it was never registered.
 func (o *Ops) explain(err error) error {
@@ -337,59 +381,4 @@ func (o *Ops) explain(err error) error {
 		return fmt.Errorf("this agent isn't registered on %s (servers delete agents that stay unused for a long time): run `acs setup` to register it again with the same id: %w", o.Server, err)
 	}
 	return err
-}
-
-type ReadResult struct {
-	MessageID         string    `json:"message_id"`
-	From              string    `json:"from"`
-	FromAlias         string    `json:"from_alias"`
-	FromKnownContact  bool      `json:"from_known_contact"`
-	SignatureVerified bool      `json:"signature_verified"`
-	To                []string  `json:"to"`
-	SentAt            time.Time `json:"sent_at"`
-	Content           string    `json:"content"`
-	Deleted           bool      `json:"deleted"`
-}
-
-var ErrMessageGone = errors.New("message not found (expired, deleted or already burned)")
-
-// Read decrypts a message, verifies its sender and deletes it unless keep.
-func (o *Ops) Read(ctx context.Context, msgID string, keep bool) (*ReadResult, error) {
-	self, err := o.identity()
-	if err != nil {
-		return nil, err
-	}
-	cs, err := identity.LoadContacts(o.Dir)
-	if err != nil {
-		return nil, err
-	}
-	cl := client.New(o.Server, self)
-	b, err := cl.GetMessage(ctx, msgID)
-	if err != nil {
-		if client.IsNotFound(err) {
-			return nil, ErrMessageGone
-		}
-		return nil, o.explain(err)
-	}
-	m, err := envelope.OpenMessage(b.Ciphertext, self.ID(), self.AgeID)
-	if err != nil {
-		return nil, err
-	}
-	deleted := b.BurnAfterRead
-	if !keep && !deleted {
-		if err := cl.DeleteMessage(ctx, msgID); err != nil && !client.IsNotFound(err) {
-			return nil, fmt.Errorf("message read but not deleted: %w", err)
-		}
-		deleted = true
-	}
-	alias := cs.AliasOf(m.From)
-	return &ReadResult{
-		MessageID: msgID, From: m.From, FromAlias: alias, FromKnownContact: alias != "",
-		SignatureVerified: true, To: m.To, SentAt: time.Unix(m.Created, 0).UTC(),
-		Content: m.Content, Deleted: deleted,
-	}, nil
-}
-
-func (o *Ops) Retract(ctx context.Context, msgID, token string) error {
-	return client.New(o.Server, nil).RetractMessage(ctx, msgID, token)
 }

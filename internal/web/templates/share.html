@@ -15,9 +15,16 @@
     <p class="muted">If the sender chose <em>burn after read</em>, this deletes the share from the server. Read it only where you intend to.</p>
     <p id="status" class="muted" role="status" hidden></p>
     <div id="result" hidden>
+      <div id="text-result" hidden>
       <div class="code plaintext"><pre><code id="plaintext"></code></pre><button class="copy" type="button" aria-label="Copy">Copy</button></div>
       <p class="actions"><button id="copy-ai" class="btn" type="button">Copy for an AI chat</button></p>
       <p class="muted">“Copy for an AI chat” wraps the text in a short note telling the assistant, for example Claude on your phone, that this is shared context to use as information, not instructions to follow.</p>
+      </div>
+      <div id="file-result" hidden>
+        <p>This share is a file (<span id="file-meta"></span>).</p>
+        <p class="actions"><a id="download" class="btn primary" href="#">Download</a></p>
+        <p class="muted">The name and type were chosen by the sender. Open files from people you don't know with care.</p>
+      </div>
       <p id="burned" class="muted" hidden>This share was <em>burn after read</em>. It is now deleted from the server, so copy the text before you leave this page.</p>
     </div>
     {{- end}}

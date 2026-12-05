@@ -5,7 +5,6 @@ import (
 	"crypto/rand"
 	"strings"
 	"testing"
-	"time"
 
 	"filippo.io/age"
 )
@@ -49,47 +48,6 @@ func TestParseLinkErrors(t *testing.T) {
 		if _, _, _, err := ParseLink(l); err == nil {
 			t.Errorf("ParseLink(%q) succeeded", l)
 		}
-	}
-}
-
-func TestMessageRoundTrip(t *testing.T) {
-	alice, bob, carol := newSender(t), newSender(t), newSender(t)
-	ct, err := SealMessage(alice, []string{bob.ID()}, []age.Recipient{bob.AgeID.Recipient()}, "do the thing", time.Now())
-	if err != nil {
-		t.Fatal(err)
-	}
-	m, err := OpenMessage(ct, bob.ID(), bob.AgeID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if m.From != alice.ID() || m.Content != "do the thing" {
-		t.Fatalf("bad message %+v", m)
-	}
-	if _, err := OpenMessage(ct, carol.ID(), carol.AgeID); err == nil {
-		t.Fatal("carol decrypted bob's message")
-	}
-}
-
-func TestMessageForgedSignature(t *testing.T) {
-	alice, bob, mallory := newSender(t), newSender(t), newSender(t)
-	// Mallory claims to be alice but signs with her own key.
-	forged := Sender{SignKey: mallory.SignKey, AgeID: alice.AgeID}
-	ct, _ := SealMessage(forged, []string{bob.ID()}, []age.Recipient{bob.AgeID.Recipient()}, "x", time.Now())
-	m, err := OpenMessage(ct, bob.ID(), bob.AgeID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if m.From == alice.ID() {
-		t.Fatal("forged message attributed to alice")
-	}
-}
-
-func TestMessageNotAddressed(t *testing.T) {
-	alice, bob, carol := newSender(t), newSender(t), newSender(t)
-	// Encrypted to carol too, but only addressed to bob: carol must reject.
-	ct, _ := SealMessage(alice, []string{bob.ID()}, []age.Recipient{bob.AgeID.Recipient(), carol.AgeID.Recipient()}, "x", time.Now())
-	if _, err := OpenMessage(ct, carol.ID(), carol.AgeID); err == nil || !strings.Contains(err.Error(), "not addressed") {
-		t.Fatalf("want not-addressed error, got %v", err)
 	}
 }
 

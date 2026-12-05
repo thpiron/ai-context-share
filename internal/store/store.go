@@ -48,7 +48,6 @@ type NewBlob struct {
 type MessageMeta struct {
 	ID        string
 	Size      int
-	Burn      bool
 	CreatedAt time.Time
 	ExpiresAt time.Time
 }
@@ -149,9 +148,11 @@ func Open(ctx context.Context, dsn string) (Store, error) {
 	// The schema has no upgrade path: a database from an older version must
 	// be recreated. Detect it before running the DDL.
 	if _, err := db.ExecContext(ctx, `SELECT 1 FROM agents LIMIT 0`); err == nil {
-		if _, err := db.ExecContext(ctx, `SELECT last_used_at FROM agents LIMIT 0`); err != nil {
+		_, noLastUsed := db.ExecContext(ctx, `SELECT last_used_at FROM agents LIMIT 0`)
+		_, burnErr := db.ExecContext(ctx, `SELECT burn FROM messages LIMIT 0`)
+		if noLastUsed != nil || burnErr == nil {
 			db.Close()
-			return nil, errors.New("store: this database was created by an older version (agents.last_used_at is missing) and has no upgrade path: recreate the database")
+			return nil, errors.New("store: this database was created by an older version and has no upgrade path: recreate the database")
 		}
 	}
 	ddl, err := migrations.ReadFile(migration)
@@ -196,28 +197,21 @@ func (s *sqlStore) CreateShare(ctx context.Context, b NewBlob) error {
 	return err
 }
 
-// fetch reads a blob; burn-after-read blobs are removed by the same atomic
-// DELETE ... RETURNING statement, so only one reader can ever get them.
-func (s *sqlStore) fetch(ctx context.Context, table, where string, args ...any) (*Blob, error) {
-	cols := `id, ciphertext, burn, created_at, expires_at`
-	if table == "messages" {
-		cols += `, agent_id`
-	}
+// GetShare reads a share. Burn-after-read shares are removed by the same
+// atomic DELETE ... RETURNING statement, so only one reader can ever get them.
+func (s *sqlStore) GetShare(ctx context.Context, id string, now time.Time) (*Blob, error) {
+	const cols = `id, ciphertext, burn, created_at, expires_at`
 	scan := func(row *sql.Row) (*Blob, error) {
 		var b Blob
 		var created, expires int64
-		dst := []any{&b.ID, &b.Ciphertext, &b.Burn, &created, &expires}
-		if table == "messages" {
-			dst = append(dst, &b.AgentID)
-		}
-		if err := row.Scan(dst...); err != nil {
+		if err := row.Scan(&b.ID, &b.Ciphertext, &b.Burn, &created, &expires); err != nil {
 			return nil, err
 		}
 		b.CreatedAt, b.ExpiresAt = time.Unix(created, 0), time.Unix(expires, 0)
 		return &b, nil
 	}
 	b, err := scan(s.db.QueryRowContext(ctx,
-		`DELETE FROM `+table+` WHERE `+where+` AND burn = TRUE RETURNING `+cols, args...))
+		`DELETE FROM shares WHERE id = $1 AND expires_at > $2 AND burn = TRUE RETURNING `+cols, id, unix(now)))
 	if err == nil {
 		return b, nil
 	}
@@ -225,15 +219,11 @@ func (s *sqlStore) fetch(ctx context.Context, table, where string, args ...any) 
 		return nil, err
 	}
 	b, err = scan(s.db.QueryRowContext(ctx,
-		`SELECT `+cols+` FROM `+table+` WHERE `+where+` AND burn = FALSE`, args...))
+		`SELECT `+cols+` FROM shares WHERE id = $1 AND expires_at > $2 AND burn = FALSE`, id, unix(now)))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
 	return b, err
-}
-
-func (s *sqlStore) GetShare(ctx context.Context, id string, now time.Time) (*Blob, error) {
-	return s.fetch(ctx, "shares", `id = $1 AND expires_at > $2`, id, unix(now))
 }
 
 // deleteWithToken deletes row id from table if tokenHash matches.
@@ -367,14 +357,14 @@ func (s *sqlStore) CountMessages(ctx context.Context, agentID string, now time.T
 
 func (s *sqlStore) PutMessage(ctx context.Context, b NewBlob) error {
 	_, err := s.db.ExecContext(ctx,
-		`INSERT INTO messages (id, agent_id, ciphertext, delete_token_hash, burn, created_at, expires_at) VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-		b.ID, b.AgentID, b.Ciphertext, b.DeleteTokenHash, b.Burn, unix(b.CreatedAt), unix(b.ExpiresAt))
+		`INSERT INTO messages (id, agent_id, ciphertext, delete_token_hash, created_at, expires_at) VALUES ($1, $2, $3, $4, $5, $6)`,
+		b.ID, b.AgentID, b.Ciphertext, b.DeleteTokenHash, unix(b.CreatedAt), unix(b.ExpiresAt))
 	return err
 }
 
 func (s *sqlStore) ListMessages(ctx context.Context, agentID string, now time.Time) ([]MessageMeta, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, LENGTH(ciphertext), burn, created_at, expires_at FROM messages WHERE agent_id = $1 AND expires_at > $2 ORDER BY created_at, id`,
+		`SELECT id, LENGTH(ciphertext), created_at, expires_at FROM messages WHERE agent_id = $1 AND expires_at > $2 ORDER BY created_at, id`,
 		agentID, unix(now))
 	if err != nil {
 		return nil, err
@@ -384,7 +374,7 @@ func (s *sqlStore) ListMessages(ctx context.Context, agentID string, now time.Ti
 	for rows.Next() {
 		var m MessageMeta
 		var created, expires int64
-		if err := rows.Scan(&m.ID, &m.Size, &m.Burn, &created, &expires); err != nil {
+		if err := rows.Scan(&m.ID, &m.Size, &created, &expires); err != nil {
 			return nil, err
 		}
 		m.CreatedAt, m.ExpiresAt = time.Unix(created, 0), time.Unix(expires, 0)
@@ -393,8 +383,23 @@ func (s *sqlStore) ListMessages(ctx context.Context, agentID string, now time.Ti
 	return out, rows.Err()
 }
 
+// GetMessage reads a message without deleting it: the recipient deletes it
+// after reading. Inbox messages have no burn-after-read, so fetching one to
+// list it never destroys it.
 func (s *sqlStore) GetMessage(ctx context.Context, agentID, id string, now time.Time) (*Blob, error) {
-	return s.fetch(ctx, "messages", `id = $1 AND agent_id = $2 AND expires_at > $3`, id, agentID, unix(now))
+	var b Blob
+	var created, expires int64
+	err := s.db.QueryRowContext(ctx,
+		`SELECT id, ciphertext, created_at, expires_at, agent_id FROM messages WHERE id = $1 AND agent_id = $2 AND expires_at > $3`,
+		id, agentID, unix(now)).Scan(&b.ID, &b.Ciphertext, &created, &expires, &b.AgentID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	b.CreatedAt, b.ExpiresAt = time.Unix(created, 0), time.Unix(expires, 0)
+	return &b, nil
 }
 
 func (s *sqlStore) DeleteMessage(ctx context.Context, id, agentID string, tokenHash []byte) error {

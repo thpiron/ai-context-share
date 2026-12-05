@@ -114,6 +114,24 @@ func listen(log *slog.Logger, what, addr string) net.Listener {
 	return ln
 }
 
+// rateFlag is a flag.Value for a server.Rate.
+type rateFlag struct{ r *server.Rate }
+
+func (f rateFlag) String() string {
+	if f.r == nil {
+		return ""
+	}
+	return f.r.String()
+}
+
+func (f rateFlag) Set(s string) error {
+	r, err := server.ParseRate(s)
+	if err == nil {
+		*f.r = r
+	}
+	return err
+}
+
 func main() {
 	if len(os.Args) > 1 && os.Args[1] == "agents" {
 		os.Exit(agentsCmd(os.Args[2:], os.Stdout, os.Stderr))
@@ -132,7 +150,21 @@ func main() {
 		os.Exit(2)
 	}
 
+	rateWrite, err := server.ParseRate(env("ACS_RATE_LIMIT_WRITE", def.RateWrite.String()))
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "acs-server: ACS_RATE_LIMIT_WRITE:", err)
+		os.Exit(2)
+	}
+	rateRead, err := server.ParseRate(env("ACS_RATE_LIMIT_READ", def.RateRead.String()))
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "acs-server: ACS_RATE_LIMIT_READ:", err)
+		os.Exit(2)
+	}
+
 	addr := flag.String("addr", env("ACS_ADDR", ":8080"), "listen address (ACS_ADDR)")
+	flag.Var(rateFlag{&rateWrite}, "rate-limit-write", "per-IP limit on POST and DELETE requests, such as 60/m; 0 disables (ACS_RATE_LIMIT_WRITE)")
+	flag.Var(rateFlag{&rateRead}, "rate-limit-read", "per-IP limit on GET requests to the API, such as 600/m; 0 disables (ACS_RATE_LIMIT_READ)")
+	trusted := flag.String("trusted-proxies", env("ACS_TRUSTED_PROXIES", "default"), "comma-separated IPs or CIDR networks whose X-Forwarded-For gives the client IP; default: loopback and private networks; none: no proxy (ACS_TRUSTED_PROXIES)")
 	dsn := flag.String("db", env("ACS_DB", "sqlite://acs.db"), "database: sqlite://path or postgres://... (ACS_DB)")
 	flag.Int64Var(&maxBlob, "max-blob", maxBlob, "max ciphertext bytes per blob (ACS_MAX_BLOB)")
 	flag.DurationVar(&maxTTL, "max-ttl", maxTTL, "max time to live (ACS_MAX_TTL)")
@@ -144,6 +176,11 @@ func main() {
 	logFormat := flag.String("log-format", env("ACS_LOG_FORMAT", "json"), "log format: json or text (ACS_LOG_FORMAT)")
 	logLevel := flag.String("log-level", env("ACS_LOG_LEVEL", "info"), "log level: debug, info, warn or error (ACS_LOG_LEVEL)")
 	flag.Parse()
+	proxies, err := server.ParseTrustedProxies(*trusted)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "acs-server: trusted proxies:", err)
+		os.Exit(2)
+	}
 
 	log, err := newLogger(*logFormat, *logLevel)
 	if err != nil {
@@ -168,7 +205,8 @@ func main() {
 	gin.DefaultWriter, gin.DefaultErrorWriter = io.Discard, errLog.Writer()
 	m := metrics.New(version.Version)
 	m.WatchStore(st, 5*time.Second)
-	cfg := server.Config{MaxBlob: maxBlob, DefaultTTL: min(def.DefaultTTL, maxTTL), MaxTTL: maxTTL, MaxInbox: maxInbox, AgentMaxIdle: agentMaxIdle}
+	cfg := server.Config{MaxBlob: maxBlob, DefaultTTL: min(def.DefaultTTL, maxTTL), MaxTTL: maxTTL, MaxInbox: maxInbox, AgentMaxIdle: agentMaxIdle,
+		RateWrite: rateWrite, RateRead: rateRead, TrustedProxies: proxies}
 	ui, err := web.New(web.Config{PublicURL: *publicURL, DistDir: *distDir, OnDownload: func(f string) { m.Downloads.WithLabelValues(f).Inc() }})
 	if err != nil {
 		log.Error("web ui", "err", err)
@@ -180,6 +218,7 @@ func main() {
 	} else {
 		log.Info("idle agent purge disabled")
 	}
+	log.Info("rate limits", "write", rateWrite.String(), "read", rateRead.String(), "trusted_proxies", len(proxies))
 	srv := server.New(st, cfg, log, server.WithMetrics(m))
 	go srv.RunPurger(ctx, time.Minute)
 

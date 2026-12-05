@@ -59,14 +59,27 @@ All settings are environment variables, each with a matching flag. See the [conf
 | `ACS_METRICS_ADDR` | Default `:9090`. Keep this port private. |
 | `ACS_MAX_BLOB`, `ACS_MAX_TTL`, `ACS_MAX_INBOX` | Upload limits. |
 | `ACS_AGENT_MAX_IDLE` | Default `90d`: agents unused for this long are deleted. |
+| `ACS_RATE_LIMIT_WRITE`, `ACS_RATE_LIMIT_READ` | Per-IP limits, default `60/m` for `POST`/`DELETE` and `600/m` for `GET` under `/v1`. |
+| `ACS_TRUSTED_PROXIES` | Who may tell the server the client's IP through `X-Forwarded-For`. See below. |
 
 ## Put a reverse proxy in front
 
-The server speaks plain HTTP and has no rate limiting, so expose it through a reverse proxy that handles:
+The server speaks plain HTTP, so expose it through a reverse proxy that handles:
 - **TLS.** Required: share links carry their key in the URL, and pages must load over HTTPS.
 - **HSTS.** The server doesn't set it, because it can't know whether it sits behind TLS.
-- **Rate limiting.** The API is open by design: anyone can upload up to `ACS_MAX_BLOB` per request, and drop messages into any inbox. Limit requests per IP, especially `POST /v1/shares` and `POST /v1/agents/*/inbox`.
 - **Body size.** Allow a little more than `ACS_MAX_BLOB × 4/3` (base64) plus a few KB.
+
+### Rate limits and client IP addresses
+
+The API is open by design: anyone can upload up to `ACS_MAX_BLOB` per request, and drop messages into any inbox. The server limits requests per client IP address, counting an IPv6 /64 as one client:
+- `ACS_RATE_LIMIT_WRITE`, default `60/m`, for `POST` and `DELETE`;
+- `ACS_RATE_LIMIT_READ`, default `600/m`, for `GET`. Listing an inbox makes one request per waiting message, up to 50.
+
+A client may burst up to a third of the limit at once. Refused requests get `429` with a `Retry-After` header, and count in `acs_rate_limited_total`. Pages, static files and `/healthz` aren't limited. Addresses are kept in memory only, for 10 minutes after their last request, and never logged. Each replica keeps its own counts.
+
+**Behind a proxy, the server must know the real client IP**, or every request seems to come from the proxy and all users share one limit. The server believes `X-Forwarded-For` only from `ACS_TRUSTED_PROXIES`, by default loopback and private networks (`127.0.0.0/8`, `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `::1`, `fc00::/7`). That covers a proxy on the same host or in the same Docker network. Set it to your proxy's address otherwise, or to `none` when clients connect directly. Make sure the proxy sets `X-Forwarded-For`, as the examples below do.
+
+A proxy can add its own, finer limits, for example on `POST /v1/agents/*/inbox`.
 
 The server reads `X-Forwarded-Proto` and `X-Forwarded-Host` only to build URLs when `ACS_PUBLIC_URL` isn't set, and only accepts safe values. Set `ACS_PUBLIC_URL`, and you don't depend on the proxy's headers.
 
@@ -78,7 +91,7 @@ acs.example.com {
     request_body {
         max_size 2MB
     }
-    # Rate limiting needs a plugin such as caddy-ratelimit.
+    # Caddy sets X-Forwarded-For itself.
     reverse_proxy 127.0.0.1:8080
 }
 ```
@@ -101,6 +114,7 @@ server {
         proxy_pass http://127.0.0.1:8080;
         proxy_set_header Host $host;
         proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
     }
 }
 ```
@@ -113,7 +127,7 @@ server {
   - `rate(acs_http_requests_total{status=~"5.."}[5m]) > 0`
   - `rate(acs_http_panics_total[5m]) > 0`
   - `rate(acs_purge_errors_total[15m]) > 0`
-  - a sudden rise in `acs_auth_failures_total` or `acs_blobs_rejected_total`
+  - a sudden rise in `acs_auth_failures_total`, `acs_blobs_rejected_total` or `acs_rate_limited_total`
 - **Logs:** JSON lines on stderr, one per request. They never contain IDs, content, query strings or client IP addresses. Add IPs at the proxy if you need them.
 
 ## Backups

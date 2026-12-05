@@ -49,6 +49,7 @@ type Metrics struct {
 	AgentDeletions     prometheus.Counter
 	AgentsPurged       prometheus.Counter
 	AuthFailures       *prometheus.CounterVec // reason
+	RateLimited        *prometheus.CounterVec // class: read, write
 
 	PurgeRuns     prometheus.Counter
 	PurgeErrors   prometheus.Counter
@@ -111,6 +112,8 @@ func New(version string) *Metrics {
 			Help: "Agents deleted for being idle longer than the configured maximum."}),
 		AuthFailures: prometheus.NewCounterVec(prometheus.CounterOpts{Namespace: ns, Name: "auth_failures_total",
 			Help: "Rejected ACS-Sig or delete-token authentications, by reason."}, []string{"reason"}),
+		RateLimited: prometheus.NewCounterVec(prometheus.CounterOpts{Namespace: ns, Name: "rate_limited_total",
+			Help: "Requests refused with 429 by the per-IP rate limit, by class (read or write)."}, []string{"class"}),
 
 		PurgeRuns: prometheus.NewCounter(prometheus.CounterOpts{Namespace: ns, Subsystem: "purge", Name: "runs_total",
 			Help: "Expiry purge runs."}),
@@ -127,7 +130,7 @@ func New(version string) *Metrics {
 	for _, c := range []prometheus.Collector{
 		m.HTTPRequests, m.HTTPDuration, m.HTTPRequestSize, m.HTTPResponseSize, m.HTTPInFlight, m.HTTPPanics,
 		m.BlobsCreated, m.BlobsRead, m.BlobsDeleted, m.BlobsRejected, m.BlobSize, m.BlobTTL, m.InboxListed,
-		m.AgentRegistrations, m.AgentDeletions, m.AgentsPurged, m.AuthFailures,
+		m.AgentRegistrations, m.AgentDeletions, m.AgentsPurged, m.AuthFailures, m.RateLimited,
 		m.PurgeRuns, m.PurgeErrors, m.PurgedBlobs, m.PurgeDuration, m.Downloads,
 	} {
 		f(c)

@@ -59,7 +59,7 @@ func TestIndex(t *testing.T) {
 	if w.Code != 200 || !strings.HasPrefix(w.Header().Get("Content-Type"), "text/html") {
 		t.Fatalf("index: %d %s", w.Code, w.Header())
 	}
-	for _, want := range []string{"export ACS_SERVER=https://acs.example.com", "&lt;bob&#39;s agent id&gt;", "com.apple.quarantine"} {
+	for _, want := range []string{"export ACS_SERVER=https://acs.example.com", "&#39;&lt;bob&#39;s contact card&gt;&#39;", "com.apple.quarantine"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("index missing %q", want)
 		}
@@ -216,6 +216,24 @@ func TestSharePage(t *testing.T) {
 		if w := get(r, p); w.Code != 200 {
 			t.Errorf("%s: %d", p, w.Code)
 		}
+	}
+}
+
+func TestAgentPage(t *testing.T) {
+	r, _ := newRouter(t, Config{})
+	id := "abcdefghijklmnopqrstuvwxyz"
+	w := get(r, "/a/"+id)
+	body := w.Body.String()
+	if w.Code != 200 || !strings.Contains(body, "acs contacts add "+id) || !strings.Contains(body, "/static/agent.js") {
+		t.Fatalf("agent page: %d", w.Code)
+	}
+	for _, bad := range []string{"/a/short", "/a/ABCDEFGHIJKLMNOPQRSTUVWXYZ", "/a/abc<script>"} {
+		if w := get(r, bad); w.Code != 404 {
+			t.Errorf("%s: %d, want 404", bad, w.Code)
+		}
+	}
+	if w := get(r, "/static/agent.js"); w.Code != 200 {
+		t.Errorf("agent.js: %d", w.Code)
 	}
 }
 

@@ -41,10 +41,17 @@ type Config struct {
 	// AgentMaxIdle deletes agents that haven't signed a request for this
 	// long, with their inboxes. 0 keeps agents forever.
 	AgentMaxIdle time.Duration
+	// Per-IP request limits for writes (POST, DELETE) and reads (GET) under
+	// /v1. The zero Rate disables a limit.
+	RateWrite, RateRead Rate
+	// TrustedProxies are the networks whose X-Forwarded-For header gives the
+	// client IP. Empty trusts none.
+	TrustedProxies []string
 }
 
 func DefaultConfig() Config {
-	return Config{MaxBlob: 1 << 20, DefaultTTL: 24 * time.Hour, MaxTTL: 7 * 24 * time.Hour, MaxInbox: 1000, AgentMaxIdle: 90 * 24 * time.Hour}
+	return Config{MaxBlob: 1 << 20, DefaultTTL: 24 * time.Hour, MaxTTL: 7 * 24 * time.Hour, MaxInbox: 1000, AgentMaxIdle: 90 * 24 * time.Hour,
+		RateWrite: Rate{60, time.Minute}, RateRead: Rate{600, time.Minute}, TrustedProxies: DefaultTrustedProxies}
 }
 
 const minTTL = time.Minute
@@ -56,6 +63,8 @@ type Server struct {
 	nonces *nonceCache
 	log    *slog.Logger
 	m      *metrics.Metrics
+
+	writeLimit, readLimit *limiter // nil when disabled
 }
 
 // Option configures a Server.
@@ -66,7 +75,8 @@ type Option func(*Server)
 func WithMetrics(m *metrics.Metrics) Option { return func(s *Server) { s.m = m } }
 
 func New(st store.Store, cfg Config, log *slog.Logger, opts ...Option) *Server {
-	s := &Server{store: st, cfg: cfg, now: time.Now, nonces: newNonceCache(), log: log}
+	s := &Server{store: st, cfg: cfg, now: time.Now, nonces: newNonceCache(), log: log,
+		writeLimit: newLimiter(cfg.RateWrite), readLimit: newLimiter(cfg.RateRead)}
 	for _, o := range opts {
 		o(s)
 	}
@@ -76,6 +86,9 @@ func New(st store.Store, cfg Config, log *slog.Logger, opts ...Option) *Server {
 	s.m.Register(prometheus.NewGaugeFunc(prometheus.GaugeOpts{
 		Namespace: "acs", Name: "nonce_cache_entries", Help: "Signature nonces remembered for replay protection.",
 	}, func() float64 { return float64(s.nonces.len()) }))
+	s.m.Register(prometheus.NewGaugeFunc(prometheus.GaugeOpts{
+		Namespace: "acs", Name: "rate_limit_clients", Help: "Client addresses tracked by the rate limiter.",
+	}, func() float64 { return float64(s.writeLimit.len() + s.readLimit.len()) }))
 	return s
 }
 
@@ -84,13 +97,16 @@ func New(st store.Store, cfg Config, log *slog.Logger, opts ...Option) *Server {
 // extra mounts additional routes, such as the web UI.
 func (s *Server) Router(extra ...func(*gin.Engine)) *gin.Engine {
 	r := gin.New()
+	if err := r.SetTrustedProxies(s.cfg.TrustedProxies); err != nil {
+		panic(err) // checked by ParseTrustedProxies
+	}
 	// observe wraps recovery so a recovered panic is still counted and logged.
 	r.Use(s.observe(), s.recovery(), securityHeaders, versionHeader)
 	r.GET("/healthz", func(c *gin.Context) { c.JSON(http.StatusOK, gin.H{"ok": true, "version": version.Version}) })
 	for _, mount := range extra {
 		mount(r)
 	}
-	v1 := r.Group("/v1", s.limitBody())
+	v1 := r.Group("/v1", s.rateLimit(), s.limitBody())
 	v1.POST("/shares", s.createShare)
 	v1.GET("/shares/:id", s.getShare)
 	v1.DELETE("/shares/:id", s.deleteShare)
@@ -114,6 +130,8 @@ func (s *Server) RunPurger(ctx context.Context, interval time.Duration) {
 			return
 		case <-t.C:
 			s.purge(ctx)
+			s.writeLimit.sweep(s.now())
+			s.readLimit.sweep(s.now())
 		}
 	}
 }
@@ -277,6 +295,13 @@ type blobResponse struct {
 	ExpiresAt     time.Time `json:"expires_at"`
 }
 
+type messageResponse struct {
+	ID         string    `json:"id"`
+	Ciphertext []byte    `json:"ciphertext"`
+	CreatedAt  time.Time `json:"created_at"`
+	ExpiresAt  time.Time `json:"expires_at"`
+}
+
 // bindBlob validates a blob upload and returns a NewBlob plus its delete token.
 func (s *Server) bindBlob(c *gin.Context, kind string) (store.NewBlob, string, bool) {
 	reject := func(code int, reason, msg string) (store.NewBlob, string, bool) {
@@ -298,6 +323,11 @@ func (s *Server) bindBlob(c *gin.Context, kind string) (store.NewBlob, string, b
 	if !bytes.HasPrefix(req.Ciphertext, []byte("age-encryption.org/v1\n")) {
 		// Guard against clients accidentally uploading plaintext.
 		return reject(http.StatusBadRequest, "not_age", "ciphertext must be an age file")
+	}
+	if req.BurnAfterRead && kind == metrics.Message {
+		// Reading a message never deletes it (the recipient deletes it
+		// afterwards), so clients can decrypt messages to list them.
+		return reject(http.StatusBadRequest, "invalid", "burn_after_read is not supported for inbox messages")
 	}
 	ttl := time.Duration(req.TTLSeconds) * time.Second
 	if req.TTLSeconds == 0 {
@@ -495,11 +525,10 @@ func (s *Server) postMessage(c *gin.Context) {
 }
 
 type messageMeta struct {
-	ID            string    `json:"id"`
-	Size          int       `json:"size"`
-	BurnAfterRead bool      `json:"burn_after_read"`
-	CreatedAt     time.Time `json:"created_at"`
-	ExpiresAt     time.Time `json:"expires_at"`
+	ID        string    `json:"id"`
+	Size      int       `json:"size"`
+	CreatedAt time.Time `json:"created_at"`
+	ExpiresAt time.Time `json:"expires_at"`
 }
 
 func (s *Server) listInbox(c *gin.Context) {
@@ -511,7 +540,7 @@ func (s *Server) listInbox(c *gin.Context) {
 	s.m.InboxListed.Inc()
 	out := make([]messageMeta, len(list))
 	for i, m := range list {
-		out[i] = messageMeta{ID: m.ID, Size: m.Size, BurnAfterRead: m.Burn, CreatedAt: m.CreatedAt.UTC(), ExpiresAt: m.ExpiresAt.UTC()}
+		out[i] = messageMeta{ID: m.ID, Size: m.Size, CreatedAt: m.CreatedAt.UTC(), ExpiresAt: m.ExpiresAt.UTC()}
 	}
 	c.JSON(http.StatusOK, gin.H{"messages": out})
 }
@@ -522,9 +551,9 @@ func (s *Server) getMessage(c *gin.Context) {
 		s.storeErr(c, err)
 		return
 	}
-	s.m.BlobsRead.WithLabelValues(metrics.Message, metrics.Bool(b.Burn)).Inc()
+	s.m.BlobsRead.WithLabelValues(metrics.Message, metrics.Bool(false)).Inc()
 	c.Header("Cache-Control", "no-store")
-	c.JSON(http.StatusOK, toResponse(b))
+	c.JSON(http.StatusOK, messageResponse{ID: b.ID, Ciphertext: b.Ciphertext, CreatedAt: b.CreatedAt.UTC(), ExpiresAt: b.ExpiresAt.UTC()})
 }
 
 // deleteMessage accepts either the inbox owner's signature or the sender's

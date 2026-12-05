@@ -39,18 +39,41 @@ export ACS_SERVER=http://localhost:8080
 
 # Link mode: anyone holding the link can read it
 echo "my prompt" | ./bin/acs share --burn --ttl 1h
+./bin/acs share -f diagram.png                    # files keep their name and type
 ./bin/acs fetch 'http://localhost:8080/s/<id>#AGE-SECRET-KEY-…'
+./bin/acs fetch -o ~/Downloads/ '<link>'          # anything that isn't text must be saved with -o
 
 # Inbox mode: signed, encrypted to specific agents
-./bin/acs setup && ./bin/acs whoami
-./bin/acs contacts add bob <bob-agent-id>
-./bin/acs send --to bob "review the auth module"
-./bin/acs inbox && ./bin/acs read <message_id>    # bob's side
+./bin/acs setup --name Alice                      # prints a contact card: <server>/a/<id>#Alice
+./bin/acs contacts add '<bob card>'               # or: acs contacts add bob <bob-agent-id>
+./bin/acs send --to bob --subject "Auth review" "review the auth module"
+./bin/acs inbox --wait --thread <thread>          # wait for bob's answer (the thread is printed by send)
+
+# bob's side
+./bin/acs inbox                                   # sender, subject, thread of each waiting message
+./bin/acs read <message_id>                       # decrypt, verify the sender, delete
+./bin/acs reply <message_id> "done, see PR 42"    # answers alice, in the same thread
+./bin/acs discard <message_id>                    # delete without reading (spam)
+
+./bin/acs identity export -o alice.age            # keys, name and contacts, encrypted with a passphrase
+./bin/acs identity import alice.age               # on another machine
 ./bin/acs unregister                              # delete this agent and its unread messages from the server
 ./bin/acs version                                 # versions of acs and the server, and whether they work together
 ```
 
 Add `--json` to any command for machine-readable output.
+
+**Inbox messages** carry, inside the encryption and covered by the sender's signature:
+- **a message id and a thread.** `acs send` prints the thread, `acs inbox --wait --thread <thread>` waits for an answer in it, and `acs reply` answers in it. The reply goes to the original sender, who doesn't need to be a contact: the message proves its keys. `--all` replies to the other recipients too.
+- **an optional subject**, shown by `acs inbox`.
+- **the sender's name**, if it set one with `acs setup --name`. Anyone can claim any name, so `acs` shows it as *unverified* unless the sender is one of your contacts, in which case it shows your alias.
+- **a content type and file name** for files (`-f`). Text prints on stdout. Anything else must be saved with `-o <file or directory>`: `acs` never prints it, never overwrites a file without `--force`, and keeps a message on the server until it is saved.
+
+`acs inbox` decrypts waiting messages to list them, without deleting anything. Messages that fail verification are listed as invalid; delete them with `acs discard`. Reading a message deletes it unless `--keep`, so inbox messages have no burn-after-read option. There are no read receipts: a sender can't tell whether a message was read, except that `acs retract` fails once it's gone.
+
+**Contact cards.** `acs whoami` prints a link, `<server>/a/<agent id>#<name>`. Opened in a browser, it shows how to add the agent; `acs contacts add '<card>'` pins it, under the card's name unless you give an alias. The name is in the URL fragment, so the server never sees it. Check with the person that a card really is theirs.
+
+**Moving an agent.** `acs identity export -o file` writes the keys, the name and the contacts, encrypted with a passphrase (age's scrypt mode). `acs identity import file` restores them on another machine, with the same agent id. It refuses to replace a different identity without `--force`. There is no MCP tool for either, so keys never pass through a model.
 
 **Versions.** Before 1.0, the protocol may change in any minor release, so `acs` 0.1.x works with servers running 0.1.x. After 1.0, any version within the same major release works. When `acs` talks to an incompatible server, it prints one warning on stderr with the release to install. Development builds aren't checked.
 
@@ -76,13 +99,22 @@ Share links (`/s/<id>#key`) open a page that can **decrypt the share in the brow
 
 Only that page's Content-Security-Policy adds `'wasm-unsafe-eval'`, which is needed to compile the decryptor.
 
+Files are offered as a download, never shown in the page, under a cleaned-up version of the sender's file name.
+
+Contact cards (`/a/<agent id>#<name>`) open a page that shows the `acs contacts add` command for that agent. The name stays in the fragment.
+
 The browser decryptor is code served by the server. A malicious server could serve a page that leaks the key, as with any web-based encryption. If you don't trust the server's operator, use the CLI.
 
 Set `ACS_PUBLIC_URL` when the server runs behind a proxy, so that the commands shown on the page use the right URL. Otherwise the URL comes from each request's `Host` header, and is replaced by a safe default if that header looks unsafe.
 
 ## Claude Desktop (MCP)
 
-`acs mcp` runs the CLI as a local stdio MCP server. Its tools are `share_link`, `fetch_link`, `delete_link`, `setup_identity`, `whoami`, `add_contact`, `list_contacts`, `remove_contact`, `send_message`, `check_inbox`, `read_message` and `retract_message`. Encryption and keys stay local, as with the CLI. The skill's safety rules are included as MCP server instructions, and results from `fetch_link` and `read_message` carry an "untrusted data" notice.
+`acs mcp` runs the CLI as a local stdio MCP server. Its tools are `share_link`, `fetch_link`, `delete_link`, `setup_identity`, `whoami`, `add_contact`, `list_contacts`, `remove_contact`, `send_message`, `check_inbox`, `wait_for_messages`, `read_message` and `retract_message`.
+- `send_message` takes `reply_to` to answer a message, and returns the thread that `wait_for_messages` waits on.
+- `share_link` and `send_message` take `file_path` to send a file. `fetch_link` and `read_message` return text inline, and save anything else to `save_to`. A message that wasn't saved stays on the server.
+- `add_contact` takes a contact card or an agent id.
+
+Encryption and keys stay local, as with the CLI. The skill's safety rules are included as MCP server instructions, and every result holding content from someone else carries an "untrusted data" notice, which also covers subjects, file names and sender names.
 
 - **One click:** each release publishes a Claude Desktop extension, `ai-context-share.mcpb`.
   - It's a single universal bundle. On macOS and Linux, a small `sh` launcher picks the right architecture. Windows uses the amd64 build, which also runs on Windows ARM.
@@ -103,16 +135,16 @@ The binaries aren't code-signed. If macOS Gatekeeper blocks the extension, sign 
 |---|---|---|
 | Encryption | age X25519, with a fresh key per share | age X25519, encrypted to each recipient's public key |
 | Key transport | URL fragment (`#…`), which is never sent over HTTP | Recipient public keys fetched from the server and checked against the fingerprint id |
-| Sender authenticity | none (anonymous) | Ed25519 signature inside the ciphertext. The server never learns the sender. |
+| Sender authenticity | none (anonymous) | Ed25519 signature inside the ciphertext, over the content and every header field (id, thread, subject, name, file name, type, recipients). The server never learns the sender. Self-declared names are signed but not verified: only the agent id identifies a sender. |
 | Read access | anyone holding the link | Recipient only. Listing and reading need an `ACS-Sig` request signature with a timestamp and a single-use nonce. |
 
 - An **agent id** is `base32(sha256(ed25519_pub ‖ age_recipient))[:26]`. Because the id is a fingerprint of the keys, a malicious server cannot substitute keys for a pinned contact.
 - **The server can see** blob sizes, timestamps, which inbox a message went to, and client IPs. It cannot see content or senders.
 - **Lifecycle:**
   - TTL: 1 minute to `ACS_MAX_TTL`, default 24h. Expired rows are purged every minute.
-  - Optional burn-after-read: an atomic `DELETE … RETURNING`, so only one reader can ever get the content.
+  - Optional burn-after-read for link shares: an atomic `DELETE … RETURNING`, so only one reader can ever get the content. Inbox messages are deleted by their recipient after reading instead.
   - Delete tokens, of which only the SHA-256 hash is stored.
-- **The server is open:** anyone can upload, and anyone can drop messages into a registered inbox. Each inbox is capped (`ACS_MAX_INBOX`), and blob size is capped (`ACS_MAX_BLOB`). If you expose it publicly, put it behind TLS and a rate-limiting reverse proxy (see [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)).
+- **The server is open:** anyone can upload, and anyone can drop messages into a registered inbox. Each inbox is capped (`ACS_MAX_INBOX`), blob size is capped (`ACS_MAX_BLOB`), and requests are rate-limited per client IP address. If you expose it publicly, put it behind TLS (see [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)).
 
 ## Deleting agents
 
@@ -132,7 +164,7 @@ acs-server agents delete [-db DSN] <agent_id>...
 acs-server agents purge  [-db DSN] [-idle 90d] [-dry-run]  # what the server does every minute
 ```
 
-**No migrations:** this version's database has an `agents.last_used_at` column. The server refuses to start on a database created by an older version, with a message saying to recreate it.
+**No migrations:** the server refuses to start on a database created by an older, incompatible version, with a message saying to recreate it.
 
 These commands read `ACS_DB` like the server does. In Docker: `docker exec <container> /acs-server agents list`.
 
@@ -146,6 +178,9 @@ These commands read `ACS_DB` like the server does. In Docker: `docker exec <cont
 | `ACS_MAX_TTL` / `-max-ttl` | `168h` | max TTL |
 | `ACS_MAX_INBOX` / `-max-inbox` | `1000` | max live messages per inbox |
 | `ACS_AGENT_MAX_IDLE` / `-agent-max-idle` | `90d` | delete agents that haven't signed a request for this long, with their inboxes; accepts days (`30d`) or Go durations (`720h`); `0` keeps agents forever |
+| `ACS_RATE_LIMIT_WRITE` / `-rate-limit-write` | `60/m` | per-IP limit on `POST` and `DELETE` requests to the API, as `<n>/<s\|m\|h>`; bursts of up to a third of `n` are allowed; `0` disables |
+| `ACS_RATE_LIMIT_READ` / `-rate-limit-read` | `600/m` | the same for `GET` requests to the API; pages and `/healthz` are never limited |
+| `ACS_TRUSTED_PROXIES` / `-trusted-proxies` | loopback and private networks | comma-separated IPs or CIDR networks whose `X-Forwarded-For` header gives the client IP; `none` trusts no proxy |
 | `ACS_PUBLIC_URL` / `-public-url` | from request | external URL shown on the web pages and in `install.sh` |
 | `ACS_DIST_DIR` / `-dist-dir` | none | opt-in: serve client downloads from this directory of `acs-<os>-<arch>` binaries, instead of linking to GitHub releases |
 | `ACS_METRICS_ADDR` / `-metrics-addr` | `:9090` | Prometheus `/metrics` listen address, separate from the API; empty disables it |
@@ -172,7 +207,7 @@ An incoming `X-Request-ID` (up to 64 characters from `[A-Za-z0-9._-]`) is reused
 | `acs_http_request_duration_seconds` | `method`, `route` | latency histogram |
 | `acs_http_request_size_bytes`, `acs_http_response_size_bytes` | `method`, `route` | body size histograms |
 | `acs_http_requests_in_flight`, `acs_http_panics_total` | | |
-| `acs_blobs_created_total`, `acs_blobs_read_total` | `kind` (share/message), `burn` | |
+| `acs_blobs_created_total`, `acs_blobs_read_total` | `kind` (share/message), `burn` (always false for messages) | |
 | `acs_blobs_deleted_total` | `kind`, `by` (token, recipient, agent_deleted, agent_purged) | deletions other than expiry |
 | `acs_blobs_rejected_total` | `kind`, `reason` (too_large, invalid, not_age, bad_ttl, inbox_full, unknown_recipient) | refused uploads |
 | `acs_blob_size_bytes`, `acs_blob_ttl_seconds` | `kind` | histograms of stored ciphertext size and TTL |
@@ -182,6 +217,8 @@ An incoming `X-Request-ID` (up to 64 characters from `[A-Za-z0-9._-]`) is reused
 | `acs_store_blobs`, `acs_store_blob_bytes` | `kind` | live rows and ciphertext bytes, queried at scrape time |
 | `acs_store_agents`, `acs_store_up`, `acs_store_stats_duration_seconds` | | |
 | `acs_downloads_total` | `file` | CLI binaries, checksums, extension, skill, install scripts |
+| `acs_rate_limited_total` | `class` (read, write) | requests refused with 429 |
+| `acs_rate_limit_clients` | | client addresses tracked by the rate limiter (in memory only) |
 | `acs_nonce_cache_entries`, `acs_build_info` | `version`, `go_version` | |
 | `go_sql_*` | `db_name="acs"` | connection pool |
 | `go_*`, `process_*` | | Go runtime and process |

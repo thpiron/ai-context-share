@@ -14,7 +14,9 @@ PORT=${ACS_E2E_PORT:-18080}
 DB=${1:-sqlite://$TMP/acs.db}
 export ACS_SERVER=http://127.0.0.1:$PORT
 MPORT=$((PORT + 1))
-./bin/acs-server -addr 127.0.0.1:$PORT -metrics-addr 127.0.0.1:$MPORT -db "$DB" 2>"$TMP/server.log" &
+# Every request comes from 127.0.0.1, so per-IP rate limits are off here and
+# tested on their own server below.
+./bin/acs-server -addr 127.0.0.1:$PORT -metrics-addr 127.0.0.1:$MPORT -db "$DB" -rate-limit-write 0 -rate-limit-read 0 2>"$TMP/server.log" &
 SRV=$!
 for _ in $(seq 50); do curl -sf "$ACS_SERVER/healthz" >/dev/null && break; sleep 0.1; done
 
@@ -58,10 +60,71 @@ ACS_HOME=$B $ACS read "$MID" >/dev/null 2>&1
 [[ $(ACS_HOME=$B $ACS inbox --json | jq '.messages | length') == 0 ]] || fail "read did not delete"
 ok "send / inbox / read with verified sender / carol locked out"
 
-OUT=$(ACS_HOME=$A $ACS send --json --to bob --burn "retract me $MARKER")
+OUT=$(ACS_HOME=$A $ACS send --json --to bob "retract me $MARKER")
 ACS_HOME=$A $ACS retract "$(jq -r '.delivered[0].message_id' <<<"$OUT")" --token "$(jq -r '.delivered[0].delete_token' <<<"$OUT")" >/dev/null
 [[ $(ACS_HOME=$B $ACS inbox --json | jq '.messages | length') == 0 ]] || fail "retract"
 ok "sender retract"
+
+# --- names, contact cards, subjects, threads, replies, waiting ---
+ACS_HOME=$A $ACS setup --name Alice >/dev/null
+CARD=$(ACS_HOME=$A $ACS whoami --json | jq -r .card)
+[[ $CARD == "$ACS_SERVER/a/$AID#Alice" ]] || fail "card: $CARD"
+PAGE=$(curl -sf "$ACS_SERVER/a/$AID") && grep -q "acs contacts add" <<<"$PAGE" || fail "card page"
+G=$TMP/gina; ACS_HOME=$G $ACS setup --name "Gina $MARKER" >/dev/null; GID=$(ACS_HOME=$G $ACS whoami)
+R=$(ACS_HOME=$G $ACS contacts add --json "$CARD")
+[[ $(jq -r .alias <<<"$R") == alice && $(jq -r .agent_id <<<"$R") == "$AID" ]] || fail "contacts add from card: $R"
+OUT=$(ACS_HOME=$A $ACS send --json --to "$GID" --subject "subject $MARKER" "handoff $MARKER")
+THREAD=$(jq -r .thread <<<"$OUT"); FIRST=$(jq -r .id <<<"$OUT")
+L=$(ACS_HOME=$G $ACS inbox --json)
+jq -e --arg t "$THREAD" --arg m "subject $MARKER" '.messages[0] | .valid and .subject == $m and .from_alias == "alice" and .from_name == "Alice" and .thread == $t' <<<"$L" >/dev/null || fail "inbox list: $L"
+ACS_HOME=$A $ACS inbox --json --wait --thread "$THREAD" --timeout 30s >"$TMP/wait.json" &
+WAITER=$!
+GMID=$(jq -r '.messages[0].id' <<<"$L")
+ACS_HOME=$G $ACS read "$GMID" >/dev/null 2>&1
+ACS_HOME=$G $ACS reply "$GMID" "done $MARKER" >/dev/null 2>&1 || fail "reply"
+wait $WAITER || fail "inbox --wait"
+W=$(cat "$TMP/wait.json")
+jq -e --arg g "$GID" --arg f "$FIRST" --arg m "Re: subject $MARKER" '.messages | length == 1 and (.[0] | .from == $g and .from_alias == "" and .in_reply_to == $f and .subject == $m)' <<<"$W" >/dev/null || fail "waited reply: $W"
+RMID=$(jq -r '.messages[0].id' <<<"$W")
+RR=$(ACS_HOME=$A $ACS read "$RMID" 2>&1) && grep -q "unverified name" <<<"$RR" || fail "unknown sender's name not flagged: $RR"
+ACS_HOME=$A $ACS reply "$RMID" "thanks" >/dev/null 2>&1 || fail "reply to a reply"
+[[ $(ACS_HOME=$G $ACS inbox --json | jq -r '.messages[0].thread') == "$THREAD" ]] || fail "reply left the thread"
+set +e; ACS_HOME=$A $ACS inbox --wait --thread "$THREAD" --timeout 1s >/dev/null 2>&1; RC=$?; set -e
+[[ $RC == 2 ]] || fail "wait timeout exit status $RC"
+ok "names / contact card / subject / wait on thread / reply in thread / timeout"
+
+# Unknown senders are listed as such, and can be discarded unread.
+M=$TMP/mallory; ACS_HOME=$M $ACS setup --name alice >/dev/null
+ACS_HOME=$M $ACS send --to "$GID" "spam" >/dev/null
+SPAM=$(ACS_HOME=$G $ACS inbox --json | jq -r '.messages[] | select(.from_alias == "") | .id')
+[[ -n $SPAM ]] || fail "spam listed as from a contact"
+ACS_HOME=$G $ACS discard "$SPAM" >/dev/null
+[[ $(ACS_HOME=$G $ACS inbox --json | jq '[.messages[] | select(.id == "'"$SPAM"'")] | length') == 0 ]] || fail "discard"
+ok "unknown sender claiming a contact's name is not trusted / discard"
+
+# --- files ---
+head -c 4096 /dev/urandom >"$TMP/photo.png"
+LINK=$($ACS share -f "$TMP/photo.png")
+$ACS fetch "$LINK" >/dev/null 2>&1 && fail "binary share printed without -o"
+mkdir -p "$TMP/got"; $ACS fetch -o "$TMP/got/" "$LINK" 2>/dev/null
+cmp -s "$TMP/photo.png" "$TMP/got/photo.png" || fail "link file round trip"
+$ACS fetch -o "$TMP/got/" "$LINK" 2>/dev/null && fail "existing file overwritten"
+ACS_HOME=$A $ACS send --to "$GID" -f "$TMP/photo.png" >/dev/null
+FMID=$(ACS_HOME=$G $ACS inbox --json | jq -r '.messages[] | select(.filename == "photo.png") | .id')
+ACS_HOME=$G $ACS read "$FMID" >/dev/null 2>&1 && fail "binary message printed without -o"
+mkdir -p "$TMP/got2"; ACS_HOME=$G $ACS read -o "$TMP/got2/" "$FMID" >/dev/null 2>&1 || fail "binary message kept after a read without -o"
+cmp -s "$TMP/photo.png" "$TMP/got2/photo.png" || fail "inbox file round trip"
+ok "files in both modes (-f / -o, never printed, never overwritten, kept until saved)"
+
+# --- identity export / import ---
+printf 'correct horse battery staple\n' >"$TMP/pass"
+ACS_HOME=$A $ACS identity export -o "$TMP/alice.age" --passphrase-file "$TMP/pass" >/dev/null
+EXP=$(cat "$TMP/alice.age"); grep -q "BEGIN AGE ENCRYPTED FILE" <<<"$EXP" || fail "export is not an age file"
+grep -q "Alice\|$AID" <<<"$EXP" && fail "export is readable"
+A2=$TMP/a2; ACS_HOME=$A2 $ACS identity import "$TMP/alice.age" --passphrase-file "$TMP/pass" >/dev/null
+[[ $(ACS_HOME=$A2 $ACS whoami) == "$AID" && $(ACS_HOME=$A2 $ACS contacts list --json | jq -r '.contacts[0].alias') == bob ]] || fail "import"
+ACS_HOME=$A2 $ACS inbox >/dev/null || fail "imported agent can't read its inbox"
+ok "identity export / import"
 
 # --- deleting agents ---
 ACS_HOME=$A $ACS send --to bob "pending $MARKER" >/dev/null
@@ -99,6 +162,19 @@ ACS_HOME=$F $ACS inbox >/dev/null || fail "recent agent purged"
 for h in $A $B; do ACS_HOME=$h $ACS setup >/dev/null; done
 ACS_HOME=$A $ACS inbox >/dev/null && [[ $(ACS_HOME=$A $ACS whoami) == "$AID" ]] || fail "re-setup after purge"
 ok "idle purge (dry run, keeps active agents, hint, re-setup)"
+
+# --- rate limits (own server: the main one has them off) ---
+RPORT=$((PORT + 2))
+./bin/acs-server -addr 127.0.0.1:$RPORT -metrics-addr "" -db "sqlite://$TMP/rl.db" -rate-limit-write 30/m 2>/dev/null &
+RSRV=$!
+for _ in $(seq 50); do curl -sf "http://127.0.0.1:$RPORT/healthz" >/dev/null && break; sleep 0.1; done
+LIMITED=0
+for _ in $(seq 15); do
+  if ! E=$($ACS --server "http://127.0.0.1:$RPORT" share "x" 2>&1); then grep -q "429 rate limited" <<<"$E" && LIMITED=1; fi
+done
+kill $RSRV; wait $RSRV 2>/dev/null || true
+[[ $LIMITED == 1 ]] || fail "no 429 after the burst"
+ok "per-IP rate limit"
 
 # --- metrics and logs ---
 curl -sf "http://127.0.0.1:$MPORT/metrics" >"$TMP/metrics.txt" || fail "metrics endpoint"

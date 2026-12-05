@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 
 	"filippo.io/age"
 
@@ -32,12 +33,15 @@ type fileFormat struct {
 	Version     int    `json:"version"`
 	AgeIdentity string `json:"age_identity"`
 	SignSeed    []byte `json:"sign_seed"`
+	Name        string `json:"name,omitempty"`
 }
 
-// Identity is an agent's private key material.
+// Identity is an agent's private key material, and the name it declares in
+// the messages it sends.
 type Identity struct {
 	AgeID   *age.X25519Identity
 	SignKey ed25519.PrivateKey
+	Name    string // self-declared, unverified by recipients; may be empty
 }
 
 func (id *Identity) ID() string                 { return id.Sender().ID() }
@@ -73,12 +77,38 @@ func Remove(dir string) error {
 	return err
 }
 
+func (id *Identity) file() fileFormat {
+	return fileFormat{Version: 1, AgeIdentity: id.AgeID.String(), SignSeed: id.SignKey.Seed(), Name: id.Name}
+}
+
+func (f fileFormat) identity() (*Identity, error) {
+	a, err := age.ParseX25519Identity(f.AgeIdentity)
+	if err != nil {
+		return nil, fmt.Errorf("identity file: %w", err)
+	}
+	if len(f.SignSeed) != ed25519.SeedSize {
+		return nil, errors.New("identity file: bad signing key")
+	}
+	if err := CheckName(f.Name); err != nil {
+		return nil, fmt.Errorf("identity file: %w", err)
+	}
+	return &Identity{AgeID: a, SignKey: ed25519.NewKeyFromSeed(f.SignSeed), Name: f.Name}, nil
+}
+
+// CheckName validates a self-declared name.
+func CheckName(name string) error {
+	if strings.TrimSpace(name) != name {
+		return errors.New("name must not start or end with spaces")
+	}
+	return envelope.CheckText("name", name, envelope.MaxName)
+}
+
 // Save writes the identity with 0600 permissions, refusing to overwrite.
 func Save(dir string, id *Identity) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	b, err := json.MarshalIndent(fileFormat{Version: 1, AgeIdentity: id.AgeID.String(), SignSeed: id.SignKey.Seed()}, "", "  ")
+	b, err := json.MarshalIndent(id.file(), "", "  ")
 	if err != nil {
 		return err
 	}
@@ -94,6 +124,44 @@ func Save(dir string, id *Identity) error {
 	return err
 }
 
+// replace overwrites the identity file atomically.
+func replace(dir string, id *Identity) error {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	b, err := json.MarshalIndent(id.file(), "", "  ")
+	if err != nil {
+		return err
+	}
+	return writeFileAtomic(path(dir), b)
+}
+
+// SetName changes the name this agent declares. Empty removes it.
+func SetName(dir, name string) (*Identity, error) {
+	if err := CheckName(name); err != nil {
+		return nil, err
+	}
+	id, err := Load(dir)
+	if err != nil {
+		return nil, err
+	}
+	if id.Name == name {
+		return id, nil
+	}
+	id.Name = name
+	return id, replace(dir, id)
+}
+
+// writeFileAtomic writes b to p with 0600 permissions through a rename, so a
+// crash never leaves a half-written file.
+func writeFileAtomic(p string, b []byte) error {
+	tmp := p + ".tmp"
+	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, p)
+}
+
 // Load reads the identity from dir.
 func Load(dir string) (*Identity, error) {
 	b, err := os.ReadFile(path(dir))
@@ -107,14 +175,7 @@ func Load(dir string) (*Identity, error) {
 	if err := json.Unmarshal(b, &f); err != nil {
 		return nil, fmt.Errorf("identity file: %w", err)
 	}
-	a, err := age.ParseX25519Identity(f.AgeIdentity)
-	if err != nil {
-		return nil, fmt.Errorf("identity file: %w", err)
-	}
-	if len(f.SignSeed) != ed25519.SeedSize {
-		return nil, errors.New("identity file: bad signing key")
-	}
-	return &Identity{AgeID: a, SignKey: ed25519.NewKeyFromSeed(f.SignSeed)}, nil
+	return f.identity()
 }
 
 // Contacts maps an alias to a pinned agent id.
@@ -142,11 +203,7 @@ func SaveContacts(dir string, c Contacts) error {
 	if err != nil {
 		return err
 	}
-	tmp := contactsPath(dir) + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, contactsPath(dir))
+	return writeFileAtomic(contactsPath(dir), b)
 }
 
 // Resolve turns an alias or a raw agent id into an agent id.

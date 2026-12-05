@@ -22,7 +22,6 @@ CREATE TABLE IF NOT EXISTS messages (
     agent_id          TEXT NOT NULL REFERENCES agents (id),
     ciphertext        BYTEA NOT NULL,
     delete_token_hash BYTEA NOT NULL,
-    burn              BOOLEAN NOT NULL,
     created_at        BIGINT NOT NULL,
     expires_at        BIGINT NOT NULL
 );

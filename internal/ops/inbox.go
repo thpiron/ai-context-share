@@ -1,0 +1,443 @@
+package ops
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"math/rand/v2"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"filippo.io/age"
+
+	"github.com/thpiron/ai-context-share/internal/client"
+	"github.com/thpiron/ai-context-share/internal/envelope"
+	"github.com/thpiron/ai-context-share/internal/identity"
+)
+
+type Delivery struct {
+	To          string    `json:"to"`
+	MessageID   string    `json:"message_id"` // the server's id in that inbox, for retract
+	DeleteToken string    `json:"delete_token"`
+	ExpiresAt   time.Time `json:"expires_at"`
+}
+
+type SendResult struct {
+	ID        string     `json:"id"`     // the message id, the same for every recipient
+	Thread    string     `json:"thread"` // wait on it for replies
+	From      string     `json:"from"`
+	Delivered []Delivery `json:"delivered"`
+}
+
+// SendOptions are the optional parts of a message.
+type SendOptions struct {
+	TTL       time.Duration
+	Subject   string
+	Thread    string
+	InReplyTo string
+}
+
+// Send signs content, encrypts it once to every recipient and drops a copy in
+// each inbox. Recipients are aliases or agent ids.
+func (o *Ops) Send(ctx context.Context, to []string, c Content, opt SendOptions) (*SendResult, error) {
+	self, err := o.identity()
+	if err != nil {
+		return nil, err
+	}
+	if len(to) == 0 {
+		return nil, errors.New("no recipients")
+	}
+	cs, err := identity.LoadContacts(o.Dir)
+	if err != nil {
+		return nil, err
+	}
+	cl := client.New(o.Server, self)
+	var ids []string
+	var recips []age.Recipient
+	for _, t := range to {
+		aid, err := cs.Resolve(t)
+		if err != nil {
+			return nil, err
+		}
+		if slices.Contains(ids, aid) {
+			continue
+		}
+		a, err := cl.GetAgent(ctx, aid)
+		if err != nil {
+			if client.IsNotFound(err) {
+				return nil, fmt.Errorf("%s isn't registered on %s: it must run `acs setup` first", t, o.Server)
+			}
+			return nil, fmt.Errorf("lookup %s: %w", t, err)
+		}
+		// The id is a fingerprint of the keys: refuse substituted keys.
+		if envelope.AgentID(a.SignPub, a.AgeRecipient) != aid {
+			return nil, fmt.Errorf("server returned keys that do not match agent id %s", aid)
+		}
+		r, err := age.ParseX25519Recipient(a.AgeRecipient)
+		if err != nil {
+			return nil, err
+		}
+		ids = append(ids, aid)
+		recips = append(recips, r)
+	}
+	meta := envelope.MessageMeta{Name: self.Name, Subject: opt.Subject, Thread: opt.Thread, InReplyTo: opt.InReplyTo,
+		ContentType: c.ContentType, Filename: c.Filename}
+	m, ct, err := envelope.SealMessage(self.Sender(), ids, recips, c.Data, meta, o.clock())
+	if err != nil {
+		return nil, err
+	}
+	out := &SendResult{ID: m.ID, Thread: m.Thread, From: self.ID()}
+	for _, aid := range ids {
+		res, err := cl.PostMessage(ctx, aid, ct, client.BlobOptions{TTL: opt.TTL})
+		if err != nil {
+			return out, fmt.Errorf("deliver to %s: %w", aid, err)
+		}
+		out.Delivered = append(out.Delivered, Delivery{aid, res.ID, res.DeleteToken, res.ExpiresAt})
+	}
+	return out, nil
+}
+
+// Reply answers a message, in its thread. ref is the inbox message id, or
+// the message id, of a message read here (or still in the inbox). The reply
+// goes to its sender, and with all, to its other recipients too.
+func (o *Ops) Reply(ctx context.Context, ref string, all bool, c Content, opt SendOptions) (*SendResult, error) {
+	self, err := o.identity()
+	if err != nil {
+		return nil, err
+	}
+	orig, err := identity.FindReceived(o.Dir, ref)
+	if errors.Is(err, identity.ErrNotReceived) {
+		// Not read yet: it may still be in the inbox.
+		item, perr := o.peek(ctx, client.New(o.Server, self), self, ref)
+		if perr != nil || !item.Valid {
+			return nil, err
+		}
+		orig = &identity.Received{ID: item.MessageID, Thread: item.Thread, From: item.From, To: item.To, Subject: item.Subject}
+	} else if err != nil {
+		return nil, err
+	}
+	to := []string{orig.From}
+	if all {
+		for _, t := range orig.To {
+			if t != self.ID() && t != orig.From {
+				to = append(to, t)
+			}
+		}
+	}
+	opt.Thread, opt.InReplyTo = orig.Thread, orig.ID
+	if opt.Subject == "" && orig.Subject != "" {
+		opt.Subject = orig.Subject
+		if !strings.HasPrefix(strings.ToLower(opt.Subject), "re:") {
+			opt.Subject = "Re: " + opt.Subject
+		}
+		for len(opt.Subject) > envelope.MaxSubject {
+			_, n := lastRune(opt.Subject)
+			opt.Subject = opt.Subject[:len(opt.Subject)-n]
+		}
+	}
+	return o.Send(ctx, to, c, opt)
+}
+
+func lastRune(s string) (rune, int) {
+	for i := len(s) - 1; i >= 0; i-- {
+		if s[i]&0xc0 != 0x80 {
+			return rune(s[i]), len(s) - i
+		}
+	}
+	return 0, 1
+}
+
+// Sender says who sent a message. From is verified by signature; FromName is
+// only what the sender claims.
+type Sender struct {
+	From             string `json:"from"`
+	FromAlias        string `json:"from_alias"` // set only if the sender is a contact
+	FromKnownContact bool   `json:"from_known_contact"`
+	FromName         string `json:"from_name,omitempty"` // self-declared, unverified
+}
+
+// Label is how to show a sender: a contact's alias wins, and a self-declared
+// name is never shown as if it were verified.
+func (s Sender) Label() string {
+	switch {
+	case s.FromAlias != "":
+		return s.FromAlias + " (" + s.From + ")"
+	case s.FromName != "":
+		return fmt.Sprintf("%q (unverified name, not a contact) %s", s.FromName, s.From)
+	}
+	return s.From + " (not a contact)"
+}
+
+func sender(m *envelope.Message, cs identity.Contacts) Sender {
+	alias := cs.AliasOf(m.From)
+	return Sender{From: m.From, FromAlias: alias, FromKnownContact: alias != "", FromName: m.FromName}
+}
+
+// InboxItem is a waiting message, decrypted to show what it is. Invalid
+// messages (bad signature, not addressed to us, ...) have Valid false and an
+// Error; delete them with Discard.
+type InboxItem struct {
+	ID        string    `json:"id"` // the server's id: pass it to read, reply or discard
+	Size      int       `json:"size"`
+	CreatedAt time.Time `json:"created_at"`
+	ExpiresAt time.Time `json:"expires_at"`
+	Valid     bool      `json:"valid"`
+	Error     string    `json:"error,omitempty"`
+
+	MessageID string `json:"message_id,omitempty"` // the sender's id
+	Thread    string `json:"thread,omitempty"`
+	InReplyTo string `json:"in_reply_to,omitempty"`
+	Sender
+	To          []string `json:"to,omitempty"`
+	SentAt      int64    `json:"-"`
+	Subject     string   `json:"subject,omitempty"`
+	ContentType string   `json:"content_type,omitempty"`
+	Filename    string   `json:"filename,omitempty"`
+}
+
+type InboxResult struct {
+	Messages []InboxItem `json:"messages"`
+	More     int         `json:"more"` // waiting messages not decrypted (past the limit)
+	TimedOut bool        `json:"timed_out,omitempty"`
+}
+
+// peek fetches and decrypts one message without deleting it.
+func (o *Ops) peek(ctx context.Context, cl *client.Client, self *identity.Identity, id string) (*InboxItem, error) {
+	b, err := cl.GetMessage(ctx, id)
+	if err != nil {
+		if client.IsNotFound(err) {
+			return nil, ErrMessageGone
+		}
+		return nil, o.explain(err)
+	}
+	item := &InboxItem{ID: id, Size: len(b.Ciphertext), CreatedAt: b.CreatedAt, ExpiresAt: b.ExpiresAt}
+	m, err := envelope.OpenMessage(b.Ciphertext, self.ID(), self.AgeID)
+	if err != nil {
+		item.Error = strings.TrimPrefix(err.Error(), "envelope: ")
+		return item, nil
+	}
+	cs, err := identity.LoadContacts(o.Dir)
+	if err != nil {
+		return nil, err
+	}
+	item.Valid = true
+	item.MessageID, item.Thread, item.InReplyTo = m.ID, m.Thread, m.InReplyTo
+	item.Sender, item.To, item.SentAt = sender(m, cs), m.To, m.Created
+	item.Subject, item.ContentType, item.Filename = m.Subject, m.ContentType, m.Filename
+	return item, nil
+}
+
+// peekAll decrypts messages, four at a time, keeping their order. Messages
+// deleted meanwhile are left out.
+func (o *Ops) peekAll(ctx context.Context, cl *client.Client, self *identity.Identity, metas []client.MessageMeta) ([]InboxItem, error) {
+	items := make([]*InboxItem, len(metas))
+	errs := make([]error, len(metas))
+	sem := make(chan struct{}, 4)
+	var wg sync.WaitGroup
+	for i, m := range metas {
+		wg.Go(func() {
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			items[i], errs[i] = o.peek(ctx, cl, self, m.ID)
+		})
+	}
+	wg.Wait()
+	out := []InboxItem{}
+	for i := range items {
+		switch {
+		case errors.Is(errs[i], ErrMessageGone):
+		case errs[i] != nil:
+			return nil, errs[i]
+		default:
+			out = append(out, *items[i])
+		}
+	}
+	return out, nil
+}
+
+// Inbox lists waiting messages, oldest first, decrypting up to limit of them
+// to show their sender and subject. Nothing is deleted.
+func (o *Ops) Inbox(ctx context.Context, limit int) (*InboxResult, error) {
+	self, err := o.identity()
+	if err != nil {
+		return nil, err
+	}
+	cl := client.New(o.Server, self)
+	metas, err := cl.ListInbox(ctx)
+	if err != nil {
+		return nil, o.explain(err)
+	}
+	res := &InboxResult{}
+	if limit > 0 && len(metas) > limit {
+		res.More = len(metas) - limit
+		metas = metas[:limit]
+	}
+	if res.Messages, err = o.peekAll(ctx, cl, self, metas); err != nil {
+		return nil, err
+	}
+	return res, nil
+}
+
+// WaitFilter selects the messages Wait returns. The zero filter matches any
+// message, valid or not.
+type WaitFilter struct {
+	Thread string
+	From   string // alias or agent id
+}
+
+// PollInterval is how often Wait checks the inbox.
+var PollInterval = 3 * time.Second
+
+// Wait returns the waiting messages that match f, as soon as there is at
+// least one, including messages already waiting when it starts. After
+// timeout it returns an empty result with TimedOut set.
+func (o *Ops) Wait(ctx context.Context, f WaitFilter, timeout time.Duration) (*InboxResult, error) {
+	self, err := o.identity()
+	if err != nil {
+		return nil, err
+	}
+	if f.From != "" {
+		cs, err := identity.LoadContacts(o.Dir)
+		if err != nil {
+			return nil, err
+		}
+		if f.From, err = cs.Resolve(f.From); err != nil {
+			return nil, err
+		}
+	}
+	if f.Thread != "" && !envelope.ValidAgentID(f.Thread) {
+		return nil, fmt.Errorf("%q is not a thread id", f.Thread)
+	}
+	match := func(it *InboxItem) bool {
+		if f == (WaitFilter{}) {
+			return true
+		}
+		return it.Valid && (f.Thread == "" || it.Thread == f.Thread) && (f.From == "" || it.From == f.From)
+	}
+	cl := client.New(o.Server, self)
+	deadline := time.NewTimer(timeout)
+	defer deadline.Stop()
+	seen := map[string]*InboxItem{} // decrypted once, by server id
+	for {
+		metas, err := cl.ListInbox(ctx)
+		if err != nil {
+			return nil, o.explain(err)
+		}
+		var fresh []client.MessageMeta
+		for _, m := range metas {
+			if _, ok := seen[m.ID]; !ok {
+				fresh = append(fresh, m)
+			}
+		}
+		items, err := o.peekAll(ctx, cl, self, fresh)
+		if err != nil {
+			return nil, err
+		}
+		for i := range items {
+			seen[items[i].ID] = &items[i]
+		}
+		res := &InboxResult{Messages: []InboxItem{}}
+		for _, m := range metas {
+			if it, ok := seen[m.ID]; ok && match(it) {
+				res.Messages = append(res.Messages, *it)
+			}
+		}
+		if len(res.Messages) > 0 {
+			return res, nil
+		}
+		jitter := time.Duration(rand.Int64N(int64(PollInterval / 3)))
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-deadline.C:
+			return &InboxResult{Messages: []InboxItem{}, TimedOut: true}, nil
+		case <-time.After(PollInterval + jitter):
+		}
+	}
+}
+
+type ReadResult struct {
+	ID        string `json:"id"`         // the server's id
+	MessageID string `json:"message_id"` // the sender's id
+	Thread    string `json:"thread"`
+	InReplyTo string `json:"in_reply_to,omitempty"`
+	Sender
+	SignatureVerified bool      `json:"signature_verified"`
+	To                []string  `json:"to"`
+	SentAt            time.Time `json:"sent_at"`
+	Subject           string    `json:"subject,omitempty"`
+	Received
+	Deleted bool `json:"deleted"`
+}
+
+var ErrMessageGone = errors.New("message not found (expired, deleted or already read)")
+
+// ReadOptions say when a read message stays on the server.
+type ReadOptions struct {
+	Keep bool // never delete it
+	// KeepBinary keeps a message that isn't text: the caller can't show it
+	// and has nowhere to save it, so deleting it would lose it.
+	KeepBinary bool
+}
+
+// Read decrypts a message, verifies its sender and deletes it (see
+// ReadOptions). It remembers the message's metadata, never its content, for
+// Reply.
+func (o *Ops) Read(ctx context.Context, msgID string, opt ReadOptions) (*ReadResult, error) {
+	self, err := o.identity()
+	if err != nil {
+		return nil, err
+	}
+	cs, err := identity.LoadContacts(o.Dir)
+	if err != nil {
+		return nil, err
+	}
+	cl := client.New(o.Server, self)
+	b, err := cl.GetMessage(ctx, msgID)
+	if err != nil {
+		if client.IsNotFound(err) {
+			return nil, ErrMessageGone
+		}
+		return nil, o.explain(err)
+	}
+	m, err := envelope.OpenMessage(b.Ciphertext, self.ID(), self.AgeID)
+	if err != nil {
+		return nil, fmt.Errorf("%w (delete it with `acs discard %s`)", err, msgID)
+	}
+	now := o.clock()
+	if err := identity.RecordReceived(o.Dir, identity.Received{ServerID: msgID, ID: m.ID, Thread: m.Thread, From: m.From,
+		FromName: m.FromName, To: m.To, Subject: m.Subject, Server: o.Server, ReceivedAt: now}, now); err != nil {
+		return nil, err
+	}
+	deleted := false
+	if !opt.Keep && !(opt.KeepBinary && !m.Payload().IsText()) {
+		if err := cl.DeleteMessage(ctx, msgID); err != nil && !client.IsNotFound(err) {
+			return nil, fmt.Errorf("message read but not deleted: %w", err)
+		}
+		deleted = true
+	}
+	return &ReadResult{
+		ID: msgID, MessageID: m.ID, Thread: m.Thread, InReplyTo: m.InReplyTo,
+		Sender: sender(m, cs), SignatureVerified: true, To: m.To, SentAt: time.Unix(m.Created, 0).UTC(),
+		Subject: m.Subject, Received: received(m.Payload()), Deleted: deleted,
+	}, nil
+}
+
+// Discard deletes a message from this agent's inbox without reading it.
+func (o *Ops) Discard(ctx context.Context, msgID string) error {
+	self, err := o.identity()
+	if err != nil {
+		return err
+	}
+	err = client.New(o.Server, self).DeleteMessage(ctx, msgID)
+	if client.IsNotFound(err) {
+		return ErrMessageGone
+	}
+	return o.explain(err)
+}
+
+func (o *Ops) Retract(ctx context.Context, msgID, token string) error {
+	return client.New(o.Server, nil).RetractMessage(ctx, msgID, token)
+}

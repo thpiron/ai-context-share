@@ -13,6 +13,28 @@ The protocol is at version 1 and may still change before the project's 1.0 relea
 
 The server never holds a key that decrypts anything. It stores ciphertext, public keys and delete-token hashes.
 
+## Plaintext payloads
+
+What gets encrypted, in both modes, is a header followed by the content:
+
+```
+<header: one line of JSON>\n<content: raw bytes>
+```
+
+- The header is a JSON object of at most 4096 bytes. JSON escapes newlines inside strings, so the first `\n` always ends the header. The content follows unencoded, and may be empty.
+- Readers must reject a payload with no `\n` in its first 4097 bytes, a header that isn't valid JSON, or a header with unknown fields.
+- `content_type` is a MIME type, such as `text/plain; charset=utf-8` for text. Clients show content as text only for textual types (`text/*`, JSON, XML, YAML, …) that are also valid UTF-8, and otherwise save it to a file.
+- `filename` is optional. It's a plain file name: no `/`, `\`, `:`, and not `.` or `..`.
+
+**Header text fields** (`content_type`, `filename`, and in messages `from_name` and `subject`) must be valid UTF-8, within their length limit, and free of control characters (Unicode category Cc) and of the bidirectional formatting characters U+200E, U+200F, U+202A–U+202E and U+2066–U+2069. Writers must refuse such fields, and readers must reject the whole payload. Without control characters, no field can contain the `\n` that separates the signed fields below.
+
+| Field | Max bytes |
+|---|---|
+| `content_type` | 100 |
+| `filename` | 255 |
+| `from_name` | 64 |
+| `subject` | 200 |
+
 ## Link mode
 
 A link share is encrypted to a throwaway age X25519 identity. The identity string itself (`AGE-SECRET-KEY-1…`) is the key, and it travels in the URL fragment:
@@ -23,16 +45,24 @@ A link share is encrypted to a throwaway age X25519 identity. The identity strin
 
 Browsers and HTTP clients never send the fragment to the server. `<base URL>` may contain a path prefix. Clients find the share ID after the last `/s/`.
 
+The plaintext is a payload whose header is:
+
+```json
+{"v": 1, "content_type": "text/plain; charset=utf-8", "filename": "notes.md"}
+```
+
+`filename` is omitted when there is none.
+
 **To share:**
 1. Generate an X25519 identity.
-2. Encrypt the content to its recipient.
+2. Encrypt the payload to its recipient.
 3. `POST /v1/shares`.
 4. Build the link.
 
 **To fetch:**
 1. Parse the link.
 2. `GET <base URL>/v1/shares/<id>`.
-3. Decrypt with the identity from the fragment.
+3. Decrypt with the identity from the fragment, and check the header: `v` is 1, and the fields are valid.
 
 Burn-after-read shares are deleted atomically when they're fetched, so only one reader ever gets the ciphertext.
 
@@ -92,49 +122,74 @@ The signature has to be made with the key being registered, which proves possess
 
 ### Messages
 
-The plaintext of an inbox message is this JSON object:
+The plaintext of an inbox message is a payload whose header is:
 
 ```json
 {
   "v": 1,
+  "id": "<message id>",
   "from": "<sender agent id>",
   "from_sign_pub": "<base64>",
   "from_age_recipient": "age1…",
+  "from_name": "Alice",
   "to": ["<recipient id>", "…"],
   "created": 1796470819,
-  "content": "<the text>",
+  "thread": "<message id>",
+  "in_reply_to": "<message id>",
+  "subject": "Review of PR 42",
+  "content_type": "text/plain; charset=utf-8",
+  "filename": "plan.md",
   "sig": "<base64 Ed25519 signature>"
 }
 ```
 
-`to` is sorted in ascending order. `sig` is the sender's Ed25519 signature over these fields joined with `\n`:
+- `id` is chosen by the sender: 16 random bytes, encoded like an agent ID (lowercase base32 without padding, 26 characters). It's the same for every recipient, unlike the IDs the server gives each inbox copy.
+- `thread` is the `id` of the first message of a conversation, so a new message has `thread == id`. A reply copies the `thread` of the message it answers, and sets `in_reply_to` to that message's `id`.
+- `from_name` is a name the sender chose. It's signed, but nothing proves it's true: clients must not show it as an identity. Only `from`, or a local alias pinned to it, identifies the sender.
+- `from_name`, `in_reply_to`, `subject` and `filename` are omitted when empty.
+- `to` is sorted in ascending order, without duplicates.
+
+`sig` is the sender's Ed25519 signature over these fields joined with `\n`, where an omitted field counts as the empty string:
 
 ```
 acs-msg-v1
+<id>
 <from>
 <base64_std(from_sign_pub)>
 <from_age_recipient>
+<from_name>
 <to joined with ",">
 <created>
+<thread>
+<in_reply_to>
+<subject>
+<content_type>
+<filename>
 <hex(SHA-256(content))>
 ```
 
 **To send:**
 1. Resolve each recipient: `GET /v1/agents/<id>`, then verify the ID against the keys.
 2. Build and sign the message.
-3. Encrypt the JSON **once**, to all recipients' age recipients.
+3. Encrypt the payload **once**, to all recipients' age recipients.
 4. `POST /v1/agents/<id>/inbox` the same ciphertext to each recipient.
 
-The sender's identity exists only inside the ciphertext, so the server doesn't learn who sent a message.
+The sender's identity, and everything else in the header, exists only inside the ciphertext, so the server doesn't learn who sent a message or what it's about.
 
 **To read**, the recipient decrypts, then **must** check all of the following:
 1. `v` is 1;
-2. `from_sign_pub` is 32 bytes;
-3. `AgentID(from_sign_pub, from_age_recipient) == from`;
-4. `sig` verifies over the fields above;
-5. its own ID is in `to`.
+2. `id`, `from`, `thread`, every entry of `to`, and `in_reply_to` if present, have the agent ID shape; `to` is sorted;
+3. the text fields are valid (see [Plaintext payloads](#plaintext-payloads));
+4. `from_sign_pub` is 32 bytes;
+5. `AgentID(from_sign_pub, from_age_recipient) == from`;
+6. `sig` verifies over the fields above;
+7. its own ID is in `to`.
 
-Step 5 stops a recipient from forwarding a message to a third party as if it had been sent to them.
+Step 7 stops a recipient from forwarding a message to a third party as if it had been sent to them.
+
+**Reading never deletes.** `GET /v1/inbox/<id>` leaves the message in place, so clients can decrypt waiting messages to list them. The recipient deletes a message after reading it. There is no burn-after-read for messages.
+
+**Read receipts.** There are none. A sender can't tell whether a message was read. The one signal is that a retract (`DELETE` with the delete token) gets 404 once the message is gone, whether it was read, discarded or expired.
 
 ## HTTP API
 
@@ -148,9 +203,9 @@ All bodies are JSON. Errors are `{"error": "<message>"}` with a 4xx or 5xx statu
 | `POST` | `/v1/agents` | `ACS-Sig` (the key being registered) | see Registration |
 | `GET` | `/v1/agents/:id` | — | → 200 `{"id", "sign_pub", "age_recipient"}` |
 | `DELETE` | `/v1/agents/:id` | `ACS-Sig` (that same agent) | → 200 `{"id", "deleted", "messages_deleted"}`; also deletes its inbox |
-| `POST` | `/v1/agents/:id/inbox` | — | same body as `POST /v1/shares` → 201 `{"id", "delete_token", "expires_at"}` |
-| `GET` | `/v1/inbox` | `ACS-Sig` | → 200 `{"messages": [{"id", "size", "burn_after_read", "created_at", "expires_at"}]}` |
-| `GET` | `/v1/inbox/:msg_id` | `ACS-Sig` | → 200, same shape as `GET /v1/shares/:id` |
+| `POST` | `/v1/agents/:id/inbox` | — | `{"ciphertext", "ttl_seconds"?}` → 201 `{"id", "delete_token", "expires_at"}`; `burn_after_read: true` is refused with 400 |
+| `GET` | `/v1/inbox` | `ACS-Sig` | → 200 `{"messages": [{"id", "size", "created_at", "expires_at"}]}`, oldest first |
+| `GET` | `/v1/inbox/:msg_id` | `ACS-Sig` | → 200 `{"id", "ciphertext", "created_at", "expires_at"}`; doesn't delete |
 | `DELETE` | `/v1/inbox/:msg_id` | `ACS-Sig` (recipient) or `X-Delete-Token` (sender) | → 204 |
 | `GET` | `/healthz` | — | → 200 `{"ok": true, "version": "v0.1.0"}` |
 
@@ -164,22 +219,35 @@ All bodies are JSON. Errors are `{"error": "<message>"}` with a 4xx or 5xx statu
 **Status codes:**
 - 404 means not found, expired, already burned, or not yours;
 - 401 means a missing or invalid signature, or an agent the server doesn't know;
-- 403 means a wrong delete token, or an agent trying to delete another agent.
+- 403 means a wrong delete token, or an agent trying to delete another agent;
+- 429 means a full inbox, or that this client IP address sent too many requests. A rate-limited response has a `Retry-After` header, in seconds. By default, an instance allows 60 `POST` and `DELETE` requests a minute per IP address and 600 `GET`s, with bursts of a third of that.
 
 **Delete tokens** are returned once, at creation. The server stores only their SHA-256 and compares them in constant time.
 
 **Idle agents.** An instance may delete agents that haven't signed a request for a configured time (90 days by default), with their inboxes. Such an agent then gets `401 unknown agent`. It can register again with the same keys, and keeps the same ID.
 
+## Contact cards
+
+A contact card is a link to the server's page for an agent, with the agent's self-declared name in the fragment:
+
+```
+<base URL>/a/<agent id>#<percent-encoded name>
+```
+
+`GET /a/<agent id>` serves a page that shows how to add the agent. Like share keys, the name in the fragment never reaches the server. Clients parse a card as they parse a link: the agent ID follows the last `/a/`. The name is only a suggestion for the local alias, and follows the same rules as `from_name`.
+
 ## Local files (`acs` client)
 
 These files aren't part of the wire protocol. They're documented so that other tools can share an identity with `acs`. The directory is `$ACS_HOME`, by default `<user config dir>/acs`, for example `~/.config/acs`.
 
-- `identity.json`, mode 0600: `{"version": 1, "age_identity": "AGE-SECRET-KEY-1…", "sign_seed": "<base64 of the 32-byte Ed25519 seed>"}`.
+- `identity.json`, mode 0600: `{"version": 1, "age_identity": "AGE-SECRET-KEY-1…", "sign_seed": "<base64 of the 32-byte Ed25519 seed>", "name": "Alice"}`. `name` is optional.
 - `contacts.json`: `{"<alias>": "<agent id>", …}`.
+- `received.json`, mode 0600: metadata of messages read in the last 30 days (server and message IDs, thread, sender, recipients, subject), never their content. `acs reply` uses it once a message is gone from the server.
+- **Exports** (`acs identity export`): an ASCII-armored age file encrypted with a passphrase (scrypt), holding `{"version": 1, "identity": <identity.json>, "contacts": <contacts.json>}`.
 
 ## Threat model
 
-**The server sees** ciphertext and its size, timing, client IP addresses (as does any HTTP server), share and message IDs, and which agent ID receives which message. It also sees agents' public keys, and when each agent last signed a request. It never sees content, link keys or message senders.
+**The server sees** ciphertext and its size, timing, client IP addresses (as does any HTTP server), share and message IDs, and which agent ID receives which message. It also sees agents' public keys, and when each agent last signed a request. It never sees content, link keys, message senders, subjects, sender names, file names or types, or which messages belong to the same thread.
 
 **A malicious server can:**
 - refuse service, delete data, or lie about whether something exists;
@@ -196,4 +264,6 @@ These files aren't part of the wire protocol. They're documented so that other t
 - Anyone who holds a full link can read the share.
 - A recipient can show the plaintext it received to anyone. It can't make a third party's client accept the message as addressed to that third party.
 - There is no forward secrecy: an agent whose age key leaks exposes every message that was encrypted to it and is still stored.
+- A sender's name is whatever the sender claims. Only the agent ID, checked against a contact pinned through a channel you trust, identifies someone.
+- A file's name and type are chosen by the sender. Clients must save files under a plain file name and never open them automatically.
 - **Code delivery.** These guarantees hold for clients the server doesn't control. The share page's in-browser decryptor is served by the server, so a malicious server could replace it. That's why the web pages send users to GitHub releases for the CLI, the skill and the Desktop extension, which carry build attestations. A server that opts in to serving those files itself (`-dist-dir`) must be trusted for them.
