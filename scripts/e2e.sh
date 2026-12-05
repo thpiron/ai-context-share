@@ -61,10 +61,46 @@ ACS_HOME=$A $ACS retract "$(jq -r '.delivered[0].message_id' <<<"$OUT")" --token
 [[ $(ACS_HOME=$B $ACS inbox --json | jq '.messages | length') == 0 ]] || fail "retract"
 ok "sender retract"
 
+# --- deleting agents ---
+ACS_HOME=$A $ACS send --to bob "pending $MARKER" >/dev/null
+R=$(ACS_HOME=$B $ACS unregister --json)
+[[ $(jq -r .unregistered <<<"$R") == true && $(jq -r .messages_deleted <<<"$R") == 1 && $(jq -r .keys_deleted <<<"$R") == false ]] || fail "unregister: $R"
+ACS_HOME=$A $ACS send --to bob "after $MARKER" >/dev/null 2>&1 && fail "sent to unregistered agent"
+ACS_HOME=$B $ACS inbox >/dev/null 2>&1 && fail "unregistered agent still authenticates"
+[[ $(ACS_HOME=$B $ACS unregister --json | jq -r .unregistered) == false ]] || fail "second unregister"
+ACS_HOME=$B $ACS register >/dev/null && [[ $(ACS_HOME=$B $ACS whoami) == "$BID" ]] || fail "re-register with same id"
+ok "unregister deletes agent and inbox / re-register keeps id"
+
+D=$TMP/dave; ACS_HOME=$D $ACS setup >/dev/null; DID=$(ACS_HOME=$D $ACS whoami)
+ACS_HOME=$D $ACS unregister --forget >/dev/null
+[[ ! -e $D/identity.json ]] || fail "--forget kept the key file"
+ACS_HOME=$D $ACS whoami >/dev/null 2>&1 && fail "identity still loads after --forget"
+ok "unregister --forget deletes local keys"
+
+E=$TMP/erin; ACS_HOME=$E $ACS setup >/dev/null; EID=$(ACS_HOME=$E $ACS whoami)
+./bin/acs-server agents list -db "$DB" | grep -q "^$EID " || fail "agents list misses erin"
+[[ $(./bin/acs-server agents list -db "$DB" -json | jq 'length') -ge 3 ]] || fail "agents list -json"
+./bin/acs-server agents delete -db "$DB" "$EID" | grep -q "deleted $EID" || fail "operator delete"
+./bin/acs-server agents delete -db "$DB" "$EID" 2>/dev/null && fail "operator delete twice"
+./bin/acs-server agents delete -db "$DB" not-an-id 2>/dev/null && fail "operator delete accepted a bad id"
+ACS_HOME=$E $ACS inbox >/dev/null 2>&1 && fail "operator-deleted agent still authenticates"
+ok "operator agents list / delete"
+
+sleep 3   # every agent so far is now idle for > 2s (last use is recorded at most hourly)
+F=$TMP/frank; ACS_HOME=$F $ACS setup >/dev/null   # fresh agent: not idle
+./bin/acs-server agents purge -db "$DB" -idle 2s -dry-run | grep -q "would delete $AID" || fail "purge dry run"
+ACS_HOME=$A $ACS inbox >/dev/null || fail "dry run deleted something"
+P=$(./bin/acs-server agents purge -db "$DB" -idle 2s); grep -qE "deleted [1-9][0-9]* agents" <<<"$P" || fail "purge -idle"
+OUTA=$(ACS_HOME=$A $ACS inbox 2>&1 || true); grep -q "run .acs setup." <<<"$OUTA" || fail "purged agent gets no hint: $OUTA"
+ACS_HOME=$F $ACS inbox >/dev/null || fail "recent agent purged"
+for h in $A $B; do ACS_HOME=$h $ACS setup >/dev/null; done
+ACS_HOME=$A $ACS inbox >/dev/null && [[ $(ACS_HOME=$A $ACS whoami) == "$AID" ]] || fail "re-setup after purge"
+ok "idle purge (dry run, keeps active agents, hint, re-setup)"
+
 # --- metrics and logs ---
 curl -sf "http://127.0.0.1:$MPORT/metrics" >"$TMP/metrics.txt" || fail "metrics endpoint"
 for m in 'acs_blobs_created_total{burn="true",kind="share"}' 'acs_blobs_read_total{burn="false",kind="message"}' \
-         'acs_agent_registrations_total' 'acs_store_up 1' 'acs_http_requests_total{method="GET",route="/v1/inbox",status="200"}'; do
+         'acs_agent_registrations_total' 'acs_agent_deletions_total 2' 'acs_store_up 1' 'acs_http_requests_total{method="GET",route="/v1/inbox",status="200"}'; do
   grep -qF "$m" "$TMP/metrics.txt" || fail "metric missing: $m"
 done
 curl -sf "$ACS_SERVER/metrics" >/dev/null && fail "metrics exposed on the API port"

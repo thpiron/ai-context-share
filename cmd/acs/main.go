@@ -36,7 +36,7 @@ func main() {
 	}
 	root.PersistentFlags().StringVar(&flagServer, "server", def, "server URL (ACS_SERVER)")
 	root.PersistentFlags().BoolVar(&flagJSON, "json", false, "machine-readable JSON output")
-	root.AddCommand(shareCmd(), fetchCmd(), deleteCmd(), initCmd(), registerCmd(), setupCmd(), whoamiCmd(),
+	root.AddCommand(shareCmd(), fetchCmd(), deleteCmd(), initCmd(), registerCmd(), unregisterCmd(), setupCmd(), whoamiCmd(),
 		contactsCmd(), sendCmd(), inboxCmd(), readCmd(), retractCmd(), mcpCmd())
 	if err := root.Execute(); err != nil {
 		if flagJSON {
@@ -196,6 +196,39 @@ func registerCmd() *cobra.Command {
 			})
 		},
 	}
+}
+
+func unregisterCmd() *cobra.Command {
+	var forget bool
+	c := &cobra.Command{
+		Use:   "unregister [--forget]",
+		Short: "Delete this agent, and its unread messages, from the server",
+		Long: "Deletes this agent's public keys and every message waiting in its inbox from the server.\n" +
+			"Peers can no longer send to it. The request is signed, so only this agent can delete itself.\n" +
+			"Run `acs register` to come back with the same id.\n\n" +
+			"--forget also deletes the local key file. That can't be undone: the agent id is gone for good.",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return run(func(ctx context.Context, o *ops.Ops) error {
+				res, err := o.Unregister(ctx, forget)
+				if err != nil {
+					return err
+				}
+				emit(res, func() {
+					if res.Unregistered {
+						fmt.Printf("deleted agent %s from %s (%d unread messages deleted)\n", res.AgentID, res.Server, res.MessagesDeleted)
+					} else {
+						fmt.Printf("agent %s was not registered on %s\n", res.AgentID, res.Server)
+					}
+					if res.KeysDeleted {
+						fmt.Printf("deleted the local keys in %s\n", res.Dir)
+					}
+				})
+				return nil
+			})
+		},
+	}
+	c.Flags().BoolVar(&forget, "forget", false, "also delete the local key file (irreversible)")
+	return c
 }
 
 func setupCmd() *cobra.Command {

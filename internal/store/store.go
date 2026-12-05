@@ -68,6 +68,17 @@ type Store interface {
 
 	PutAgent(ctx context.Context, a Agent) error
 	GetAgent(ctx context.Context, id string) (*Agent, error)
+	// DeleteAgent removes an agent and every message in its inbox, and
+	// returns how many messages went with it.
+	DeleteAgent(ctx context.Context, id string) (messages int64, err error)
+	// ListAgents is for operators: ids, registration and last-use times,
+	// live messages.
+	ListAgents(ctx context.Context, now time.Time) ([]AgentSummary, error)
+	// TouchAgent records that the agent signed a request at now. It writes
+	// at most once per TouchInterval per agent.
+	TouchAgent(ctx context.Context, id string, now time.Time) error
+	// PurgeIdleAgents deletes agents unused since before, with their inboxes.
+	PurgeIdleAgents(ctx context.Context, before time.Time) (agents, messages int64, err error)
 
 	CountMessages(ctx context.Context, agentID string, now time.Time) (int, error)
 	PutMessage(ctx context.Context, b NewBlob) error
@@ -84,6 +95,18 @@ type Store interface {
 	DB() *sql.DB
 	Close() error
 }
+
+// AgentSummary describes a registered agent, without its keys.
+type AgentSummary struct {
+	ID         string    `json:"id"`
+	CreatedAt  time.Time `json:"created_at"`
+	LastUsedAt time.Time `json:"last_used_at"`
+	Messages   int64     `json:"messages"`
+}
+
+// TouchInterval is the precision of an agent's last-use time: an agent's row
+// is written at most this often, however many requests it signs.
+const TouchInterval = time.Hour
 
 // Stats is a snapshot of what the store holds. Ciphertext sizes only.
 type Stats struct {
@@ -122,6 +145,14 @@ func Open(ctx context.Context, dsn string) (Store, error) {
 	if err := db.PingContext(ctx); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("store: connect: %w", err)
+	}
+	// The schema has no upgrade path: a database from an older version must
+	// be recreated. Detect it before running the DDL.
+	if _, err := db.ExecContext(ctx, `SELECT 1 FROM agents LIMIT 0`); err == nil {
+		if _, err := db.ExecContext(ctx, `SELECT last_used_at FROM agents LIMIT 0`); err != nil {
+			db.Close()
+			return nil, errors.New("store: this database was created by an older version (agents.last_used_at is missing) and has no upgrade path: recreate the database")
+		}
 	}
 	ddl, err := migrations.ReadFile(migration)
 	if err != nil {
@@ -237,11 +268,80 @@ func (s *sqlStore) DeleteShare(ctx context.Context, id string, tokenHash []byte)
 }
 
 func (s *sqlStore) PutAgent(ctx context.Context, a Agent) error {
-	// The id is a fingerprint of the keys, so re-registering is a no-op.
+	// The id is a fingerprint of the keys, so re-registering only counts as
+	// a use of the agent.
 	_, err := s.db.ExecContext(ctx,
-		`INSERT INTO agents (id, sign_pub, age_recipient, created_at) VALUES ($1, $2, $3, $4) ON CONFLICT (id) DO NOTHING`,
+		`INSERT INTO agents (id, sign_pub, age_recipient, created_at, last_used_at) VALUES ($1, $2, $3, $4, $4)
+		 ON CONFLICT (id) DO UPDATE SET last_used_at = excluded.last_used_at`,
 		a.ID, a.SignPub, a.AgeRecipient, unix(a.CreatedAt))
 	return err
+}
+
+func (s *sqlStore) TouchAgent(ctx context.Context, id string, now time.Time) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE agents SET last_used_at = $2 WHERE id = $1 AND last_used_at <= $3`,
+		id, unix(now), unix(now.Add(-TouchInterval)))
+	return err
+}
+
+func (s *sqlStore) PurgeIdleAgents(ctx context.Context, before time.Time) (int64, int64, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, 0, err
+	}
+	defer tx.Rollback()
+	res, err := tx.ExecContext(ctx, `DELETE FROM messages WHERE agent_id IN (SELECT id FROM agents WHERE last_used_at < $1)`, unix(before))
+	if err != nil {
+		return 0, 0, err
+	}
+	msgs, _ := res.RowsAffected()
+	res, err = tx.ExecContext(ctx, `DELETE FROM agents WHERE last_used_at < $1`, unix(before))
+	if err != nil {
+		return 0, 0, err
+	}
+	agents, _ := res.RowsAffected()
+	return agents, msgs, tx.Commit()
+}
+
+func (s *sqlStore) DeleteAgent(ctx context.Context, id string) (int64, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	res, err := tx.ExecContext(ctx, `DELETE FROM messages WHERE agent_id = $1`, id)
+	if err != nil {
+		return 0, err
+	}
+	msgs, _ := res.RowsAffected()
+	res, err = tx.ExecContext(ctx, `DELETE FROM agents WHERE id = $1`, id)
+	if err != nil {
+		return 0, err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return 0, ErrNotFound
+	}
+	return msgs, tx.Commit()
+}
+
+func (s *sqlStore) ListAgents(ctx context.Context, now time.Time) ([]AgentSummary, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT a.id, a.created_at, a.last_used_at,
+		(SELECT COUNT(*) FROM messages m WHERE m.agent_id = a.id AND m.expires_at > $1)
+		FROM agents a ORDER BY a.last_used_at, a.id`, unix(now))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []AgentSummary
+	for rows.Next() {
+		var a AgentSummary
+		var created, used int64
+		if err := rows.Scan(&a.ID, &created, &used, &a.Messages); err != nil {
+			return nil, err
+		}
+		a.CreatedAt, a.LastUsedAt = time.Unix(created, 0), time.Unix(used, 0)
+		out = append(out, a)
+	}
+	return out, rows.Err()
 }
 
 func (s *sqlStore) GetAgent(ctx context.Context, id string) (*Agent, error) {

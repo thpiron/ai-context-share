@@ -46,6 +46,8 @@ type Metrics struct {
 	InboxListed   prometheus.Counter
 
 	AgentRegistrations prometheus.Counter
+	AgentDeletions     prometheus.Counter
+	AgentsPurged       prometheus.Counter
 	AuthFailures       *prometheus.CounterVec // reason
 
 	PurgeRuns     prometheus.Counter
@@ -91,7 +93,7 @@ func New(version string) *Metrics {
 		BlobsRead: prometheus.NewCounterVec(prometheus.CounterOpts{Namespace: ns, Name: "blobs_read_total",
 			Help: "Shares and inbox messages fetched (ciphertext returned)."}, []string{"kind", "burn"}),
 		BlobsDeleted: prometheus.NewCounterVec(prometheus.CounterOpts{Namespace: ns, Name: "blobs_deleted_total",
-			Help: "Explicit deletions: by delete token (sender) or by the inbox owner."}, []string{"kind", "by"}),
+			Help: "Explicit deletions: by delete token (sender), by the inbox owner (recipient), or with a deleted (agent_deleted) or idle-purged (agent_purged) agent's inbox."}, []string{"kind", "by"}),
 		BlobsRejected: prometheus.NewCounterVec(prometheus.CounterOpts{Namespace: ns, Name: "blobs_rejected_total",
 			Help: "Uploads refused, by reason."}, []string{"kind", "reason"}),
 		BlobSize: prometheus.NewHistogramVec(prometheus.HistogramOpts{Namespace: ns, Name: "blob_size_bytes",
@@ -103,6 +105,10 @@ func New(version string) *Metrics {
 
 		AgentRegistrations: prometheus.NewCounter(prometheus.CounterOpts{Namespace: ns, Name: "agent_registrations_total",
 			Help: "Successful agent registrations, re-registrations included."}),
+		AgentDeletions: prometheus.NewCounter(prometheus.CounterOpts{Namespace: ns, Name: "agent_deletions_total",
+			Help: "Agents that deleted themselves through the API."}),
+		AgentsPurged: prometheus.NewCounter(prometheus.CounterOpts{Namespace: ns, Name: "agents_purged_total",
+			Help: "Agents deleted for being idle longer than the configured maximum."}),
 		AuthFailures: prometheus.NewCounterVec(prometheus.CounterOpts{Namespace: ns, Name: "auth_failures_total",
 			Help: "Rejected ACS-Sig or delete-token authentications, by reason."}, []string{"reason"}),
 
@@ -121,7 +127,7 @@ func New(version string) *Metrics {
 	for _, c := range []prometheus.Collector{
 		m.HTTPRequests, m.HTTPDuration, m.HTTPRequestSize, m.HTTPResponseSize, m.HTTPInFlight, m.HTTPPanics,
 		m.BlobsCreated, m.BlobsRead, m.BlobsDeleted, m.BlobsRejected, m.BlobSize, m.BlobTTL, m.InboxListed,
-		m.AgentRegistrations, m.AuthFailures,
+		m.AgentRegistrations, m.AgentDeletions, m.AgentsPurged, m.AuthFailures,
 		m.PurgeRuns, m.PurgeErrors, m.PurgedBlobs, m.PurgeDuration, m.Downloads,
 	} {
 		f(c)

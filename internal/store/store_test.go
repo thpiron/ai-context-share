@@ -4,8 +4,10 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -192,5 +194,116 @@ func TestStats(t *testing.T) {
 				t.Fatalf("got %+v %v, want %+v", st, err, want)
 			}
 		})
+	}
+}
+
+func TestDeleteAgent(t *testing.T) {
+	for name, s := range stores(t) {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			now := time.Now()
+			for _, id := range []string{"a1", "a2"} {
+				if err := s.PutAgent(ctx, Agent{ID: id, SignPub: make([]byte, 32), AgeRecipient: "age1x", CreatedAt: now}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for i, agent := range []string{"a1", "a1", "a2"} {
+				id := fmt.Sprintf("m%d", i)
+				if err := s.PutMessage(ctx, NewBlob{ID: id, AgentID: agent, Ciphertext: []byte("ct"), DeleteTokenHash: hash(id), CreatedAt: now, ExpiresAt: now.Add(time.Hour)}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			list, err := s.ListAgents(ctx, now)
+			if err != nil || len(list) != 2 || list[0].Messages+list[1].Messages != 3 {
+				t.Fatalf("list: %v %+v", err, list)
+			}
+			if n, err := s.DeleteAgent(ctx, "a1"); err != nil || n != 2 {
+				t.Fatalf("delete a1: %d %v", n, err)
+			}
+			if _, err := s.GetAgent(ctx, "a1"); !errors.Is(err, ErrNotFound) {
+				t.Fatalf("a1 still there: %v", err)
+			}
+			if _, err := s.DeleteAgent(ctx, "a1"); !errors.Is(err, ErrNotFound) {
+				t.Fatalf("second delete: %v", err)
+			}
+			if msgs, _ := s.ListMessages(ctx, "a2", now); len(msgs) != 1 {
+				t.Fatalf("a2 lost messages: %v", msgs)
+			}
+			// Re-registering after deletion works and starts with an empty inbox.
+			if err := s.PutAgent(ctx, Agent{ID: "a1", SignPub: make([]byte, 32), AgeRecipient: "age1x", CreatedAt: now}); err != nil {
+				t.Fatal(err)
+			}
+			if msgs, _ := s.ListMessages(ctx, "a1", now); len(msgs) != 0 {
+				t.Fatalf("old messages came back: %v", msgs)
+			}
+		})
+	}
+}
+
+func TestIdleAgents(t *testing.T) {
+	for name, s := range stores(t) {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			now := time.Now().Truncate(time.Second)
+			old := now.Add(-100 * 24 * time.Hour)
+			put := func(id string, at time.Time) {
+				if err := s.PutAgent(ctx, Agent{ID: id, SignPub: make([]byte, 32), AgeRecipient: "age1x", CreatedAt: at}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			put("idle", old)
+			put("active", old)
+			put("touched", old)
+			put("new", now)
+			if err := s.PutMessage(ctx, NewBlob{ID: "m", AgentID: "idle", Ciphertext: []byte("ct"), DeleteTokenHash: hash("m"), CreatedAt: now, ExpiresAt: now.Add(time.Hour)}); err != nil {
+				t.Fatal(err)
+			}
+			put("active", now) // re-registering counts as a use
+			if err := s.TouchAgent(ctx, "touched", now); err != nil {
+				t.Fatal(err)
+			}
+			// A second touch within TouchInterval doesn't write.
+			if err := s.TouchAgent(ctx, "touched", now.Add(time.Minute)); err != nil {
+				t.Fatal(err)
+			}
+			list, _ := s.ListAgents(ctx, now)
+			used := map[string]time.Time{}
+			for _, a := range list {
+				used[a.ID] = a.LastUsedAt
+			}
+			if !used["idle"].Equal(old) || !used["active"].Equal(now) || !used["touched"].Equal(now) || !used["new"].Equal(now) {
+				t.Fatalf("last used: %v", used)
+			}
+			agents, msgs, err := s.PurgeIdleAgents(ctx, now.Add(-90*24*time.Hour))
+			if err != nil || agents != 1 || msgs != 1 {
+				t.Fatalf("purge: %d agents %d messages %v", agents, msgs, err)
+			}
+			if _, err := s.GetAgent(ctx, "idle"); !errors.Is(err, ErrNotFound) {
+				t.Fatalf("idle agent survived: %v", err)
+			}
+			for _, id := range []string{"active", "touched", "new"} {
+				if _, err := s.GetAgent(ctx, id); err != nil {
+					t.Fatalf("%s purged: %v", id, err)
+				}
+			}
+		})
+	}
+}
+
+func TestOutdatedSchemaRefused(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "old.db")
+	s, err := Open(context.Background(), "sqlite://"+path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DB().Exec(`ALTER TABLE agents DROP COLUMN last_used_at`); err != nil {
+		s.DB().Exec(`DROP INDEX agents_last_used_at`)
+		if _, err := s.DB().Exec(`ALTER TABLE agents DROP COLUMN last_used_at`); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.Close()
+	if _, err := Open(context.Background(), "sqlite://"+path); err == nil || !strings.Contains(err.Error(), "recreate the database") {
+		t.Fatalf("old schema accepted: %v", err)
 	}
 }

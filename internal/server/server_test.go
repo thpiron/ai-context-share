@@ -17,6 +17,7 @@ import (
 
 	"filippo.io/age"
 	"github.com/gin-gonic/gin"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 
 	"ai-context-share/internal/envelope"
 	"ai-context-share/internal/sigauth"
@@ -227,5 +228,93 @@ func TestSecurityHeaders(t *testing.T) {
 	resp.Body.Close()
 	if !strings.Contains(resp.Header.Get("Content-Security-Policy"), "default-src 'self'") || resp.Header.Get("Referrer-Policy") != "no-referrer" {
 		t.Fatalf("headers: %v", resp.Header)
+	}
+}
+
+func TestDeleteAgent(t *testing.T) {
+	ts := newTestServer(t, DefaultConfig())
+	bob, carol := newAgent(t), newAgent(t)
+	bob.register(t, ts.URL)
+	carol.register(t, ts.URL)
+	do(t, "POST", ts.URL+"/v1/agents/"+bob.id+"/inbox", map[string]any{"ciphertext": ageCT(t)}, nil)
+	uri := "/v1/agents/" + bob.id
+	now := time.Now()
+
+	if code, _ := do(t, "DELETE", ts.URL+uri, nil, nil); code != 401 {
+		t.Fatalf("unsigned delete: %d", code)
+	}
+	if code, _ := do(t, "DELETE", ts.URL+uri, nil, carol.sign("DELETE", uri, nil, now)); code != 403 {
+		t.Fatalf("carol deleted bob: %d", code)
+	}
+	if code, _ := do(t, "DELETE", ts.URL+"/v1/agents/"+carol.id, nil, carol.sign("DELETE", uri, nil, now)); code != 401 {
+		t.Fatalf("signature for another path accepted: %d", code)
+	}
+	code, res := do(t, "DELETE", ts.URL+uri, nil, bob.sign("DELETE", uri, nil, now))
+	if code != 200 || res["messages_deleted"] != 1.0 {
+		t.Fatalf("bob delete: %d %v", code, res)
+	}
+	if code, _ := do(t, "GET", ts.URL+uri, nil, nil); code != 404 {
+		t.Fatalf("bob still listed: %d", code)
+	}
+	if code, _ := do(t, "POST", ts.URL+uri+"/inbox", map[string]any{"ciphertext": ageCT(t)}, nil); code != 404 {
+		t.Fatalf("send to deleted agent: %d", code)
+	}
+	if code, _ := do(t, "GET", ts.URL+"/v1/inbox", nil, bob.sign("GET", "/v1/inbox", nil, now)); code != 401 {
+		t.Fatalf("deleted agent still authenticates: %d", code)
+	}
+	if code := bob.register(t, ts.URL); code != 201 {
+		t.Fatalf("re-register: %d", code)
+	}
+}
+
+func TestIdleAgentPurge(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	st, err := store.Open(context.Background(), "sqlite://"+filepath.Join(t.TempDir(), "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	cfg := DefaultConfig()
+	cfg.AgentMaxIdle = 90 * 24 * time.Hour
+	srv := New(st, cfg, slog.New(slog.DiscardHandler))
+	clock := time.Now()
+	srv.now = func() time.Time { return clock }
+	ts := httptest.NewServer(srv.Router())
+	defer ts.Close()
+
+	idle, active := newAgent(t), newAgent(t)
+	// Registration happens with the server's clock: 100 days ago.
+	clock = time.Now().Add(-100 * 24 * time.Hour)
+	for _, a := range []agent{idle, active} {
+		body, _ := json.Marshal(map[string]any{"sign_pub": []byte(a.sk.Public().(ed25519.PublicKey)), "age_recipient": a.age.Recipient().String()})
+		if code, _ := do(t, "POST", ts.URL+"/v1/agents", body, a.sign("POST", "/v1/agents", body, clock)); code != 201 {
+			t.Fatalf("register: %d", code)
+		}
+	}
+	clock = time.Now()
+	// active signs a request today; idle does nothing. Receiving a message
+	// doesn't count as a use.
+	if code, _ := do(t, "GET", ts.URL+"/v1/inbox", nil, active.sign("GET", "/v1/inbox", nil, clock)); code != 200 {
+		t.Fatalf("active list: %d", code)
+	}
+	do(t, "POST", ts.URL+"/v1/agents/"+idle.id+"/inbox", map[string]any{"ciphertext": ageCT(t)}, nil)
+
+	srv.purge(context.Background())
+	if code, _ := do(t, "GET", ts.URL+"/v1/agents/"+idle.id, nil, nil); code != 404 {
+		t.Fatalf("idle agent not purged: %d", code)
+	}
+	if code, _ := do(t, "GET", ts.URL+"/v1/agents/"+active.id, nil, nil); code != 200 {
+		t.Fatalf("active agent purged: %d", code)
+	}
+	if v := testutil.ToFloat64(srv.m.AgentsPurged); v != 1 {
+		t.Fatalf("agents purged metric: %v", v)
+	}
+
+	cfg.AgentMaxIdle = 0
+	srv.cfg = cfg
+	clock = time.Now().Add(1000 * 24 * time.Hour)
+	srv.purge(context.Background())
+	if code, _ := do(t, "GET", ts.URL+"/v1/agents/"+active.id, nil, nil); code != 200 {
+		t.Fatalf("purged with AgentMaxIdle=0: %d", code)
 	}
 }

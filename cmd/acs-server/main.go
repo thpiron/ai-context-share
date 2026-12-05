@@ -33,6 +33,43 @@ func env(key, def string) string {
 	return def
 }
 
+// days is a time.Duration flag that also accepts whole days ("90d").
+type days struct{ d *time.Duration }
+
+func (f days) String() string {
+	if f.d == nil {
+		return ""
+	}
+	if *f.d > 0 && *f.d%(24*time.Hour) == 0 {
+		return strconv.FormatInt(int64(*f.d/(24*time.Hour)), 10) + "d"
+	}
+	return f.d.String()
+}
+
+func (f days) Set(s string) error {
+	d, err := parseDays(s)
+	if err == nil {
+		*f.d = d
+	}
+	return err
+}
+
+// parseDays parses "90d", "0" or any time.ParseDuration value ("2160h").
+func parseDays(s string) (time.Duration, error) {
+	if n, ok := strings.CutSuffix(s, "d"); ok {
+		v, err := strconv.ParseInt(n, 10, 32)
+		if err != nil || v < 0 {
+			return 0, fmt.Errorf("invalid duration %q", s)
+		}
+		return time.Duration(v) * 24 * time.Hour, nil
+	}
+	d, err := time.ParseDuration(s)
+	if err != nil || d < 0 {
+		return 0, fmt.Errorf("invalid duration %q (use e.g. 90d, 2160h or 0)", s)
+	}
+	return d, nil
+}
+
 // newLogger builds the process logger: JSON lines on stderr by default.
 func newLogger(format, level string) (*slog.Logger, error) {
 	var lv slog.Level
@@ -78,6 +115,9 @@ func listen(log *slog.Logger, what, addr string) net.Listener {
 }
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "agents" {
+		os.Exit(agentsCmd(os.Args[2:], os.Stdout, os.Stderr))
+	}
 	def := server.DefaultConfig()
 	maxBlob, _ := strconv.ParseInt(env("ACS_MAX_BLOB", strconv.FormatInt(def.MaxBlob, 10)), 10, 64)
 	maxTTL, err := time.ParseDuration(env("ACS_MAX_TTL", def.MaxTTL.String()))
@@ -86,12 +126,18 @@ func main() {
 		os.Exit(2)
 	}
 	maxInbox, _ := strconv.Atoi(env("ACS_MAX_INBOX", strconv.Itoa(def.MaxInbox)))
+	agentMaxIdle, err := parseDays(env("ACS_AGENT_MAX_IDLE", "90d"))
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "acs-server: ACS_AGENT_MAX_IDLE:", err)
+		os.Exit(2)
+	}
 
 	addr := flag.String("addr", env("ACS_ADDR", ":8080"), "listen address (ACS_ADDR)")
 	dsn := flag.String("db", env("ACS_DB", "sqlite://acs.db"), "database: sqlite://path or postgres://... (ACS_DB)")
 	flag.Int64Var(&maxBlob, "max-blob", maxBlob, "max ciphertext bytes per blob (ACS_MAX_BLOB)")
 	flag.DurationVar(&maxTTL, "max-ttl", maxTTL, "max time to live (ACS_MAX_TTL)")
 	flag.IntVar(&maxInbox, "max-inbox", maxInbox, "max live messages per inbox (ACS_MAX_INBOX)")
+	flag.Var(days{&agentMaxIdle}, "agent-max-idle", "delete agents, and their inboxes, after this long without a signed request; e.g. 90d, 2160h; 0 keeps them forever (ACS_AGENT_MAX_IDLE)")
 	publicURL := flag.String("public-url", env("ACS_PUBLIC_URL", ""), "external base URL shown on the web pages (ACS_PUBLIC_URL; default: from request)")
 	distDir := flag.String("dist-dir", env("ACS_DIST_DIR", ""), "directory of prebuilt acs binaries to offer for download (ACS_DIST_DIR)")
 	metricsAddr := flag.String("metrics-addr", env("ACS_METRICS_ADDR", ":9090"), "Prometheus /metrics listen address, separate from the API; empty disables (ACS_METRICS_ADDR)")
@@ -122,13 +168,18 @@ func main() {
 	gin.DefaultWriter, gin.DefaultErrorWriter = io.Discard, errLog.Writer()
 	m := metrics.New(version.Version)
 	m.WatchStore(st, 5*time.Second)
-	cfg := server.Config{MaxBlob: maxBlob, DefaultTTL: min(def.DefaultTTL, maxTTL), MaxTTL: maxTTL, MaxInbox: maxInbox}
+	cfg := server.Config{MaxBlob: maxBlob, DefaultTTL: min(def.DefaultTTL, maxTTL), MaxTTL: maxTTL, MaxInbox: maxInbox, AgentMaxIdle: agentMaxIdle}
 	ui, err := web.New(web.Config{PublicURL: *publicURL, DistDir: *distDir, OnDownload: func(f string) { m.Downloads.WithLabelValues(f).Inc() }})
 	if err != nil {
 		log.Error("web ui", "err", err)
 		os.Exit(1)
 	}
 	log.Info("web ui ready", "binaries", len(ui.Binaries()))
+	if agentMaxIdle > 0 {
+		log.Info("idle agents will be purged", "max_idle", days{&agentMaxIdle}.String())
+	} else {
+		log.Info("idle agent purge disabled")
+	}
 	srv := server.New(st, cfg, log, server.WithMetrics(m))
 	go srv.RunPurger(ctx, time.Minute)
 

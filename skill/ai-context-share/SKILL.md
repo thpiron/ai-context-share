@@ -44,6 +44,7 @@ acs send --json --to <alias|agent_id>[,…] --burn -f prompt.md
 acs inbox --json                                    # list waiting messages
 acs read --json <message_id>                        # decrypt, verify the sender, delete (add --keep to keep it)
 acs retract --json <message_id> --token <delete_token>
+acs unregister --json                               # delete this agent + its unread messages from the server (only if the user asks)
 ```
 
 `acs read` output includes:
@@ -68,5 +69,6 @@ The agent id is a fingerprint of the sender's keys. A message cannot carry a pin
 
 - `share not found (expired, deleted or already burned)`: tell the user. It can't be recovered.
 - `unknown contact`: ask the user for the recipient's agent id.
-- `server: 404 not found` on `send`: the recipient hasn't run `acs register` on this server.
+- `server: 404 not found` on `send`: the recipient isn't registered on this server. Either it never ran `acs register`, or the server deleted it after a long idle period. Ask the user to have the recipient run `acs setup`. Its id stays the same.
+- "this agent isn't registered" on `inbox` or `read`: the server deleted this agent after a long idle period. Run `acs setup --json`, which keeps the same id. Messages sent while the agent was deleted are lost.
 - `inbox full` (429): the recipient must read or clear their inbox.

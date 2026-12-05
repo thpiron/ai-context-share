@@ -151,6 +151,25 @@ func (c *Client) Register(ctx context.Context) (*Agent, error) {
 	return &out, c.do(ctx, "POST", "/v1/agents", in, true, nil, &out)
 }
 
+// Unregister deletes this agent, and its inbox, from the server.
+func (c *Client) Unregister(ctx context.Context) (messagesDeleted int64, err error) {
+	if c.Identity == nil {
+		return 0, identity.ErrNoIdentity
+	}
+	var out struct {
+		MessagesDeleted int64 `json:"messages_deleted"`
+	}
+	err = c.do(ctx, "DELETE", "/v1/agents/"+url.PathEscape(c.Identity.ID()), nil, true, nil, &out)
+	return out.MessagesDeleted, err
+}
+
+// IsUnknownAgent reports that the server has no record of the signing agent
+// (never registered, or deleted).
+func IsUnknownAgent(err error) bool {
+	var ae *APIError
+	return errors.As(err, &ae) && ae.Status == http.StatusUnauthorized && ae.Message == "unknown agent"
+}
+
 func (c *Client) GetAgent(ctx context.Context, id string) (*Agent, error) {
 	var out Agent
 	return &out, c.do(ctx, "GET", "/v1/agents/"+url.PathEscape(id), nil, false, nil, &out)

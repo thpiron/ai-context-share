@@ -64,6 +64,15 @@ func Generate() (*Identity, error) {
 	return &Identity{AgeID: a, SignKey: sk}, nil
 }
 
+// Remove deletes the identity's key file. Contacts are kept. Irreversible.
+func Remove(dir string) error {
+	err := os.Remove(path(dir))
+	if errors.Is(err, os.ErrNotExist) {
+		return ErrNoIdentity
+	}
+	return err
+}
+
 // Save writes the identity with 0600 permissions, refusing to overwrite.
 func Save(dir string, id *Identity) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {

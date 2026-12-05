@@ -156,6 +156,41 @@ func (o *Ops) Setup(ctx context.Context) (*IdentityInfo, error) {
 	return info, nil
 }
 
+type UnregisterResult struct {
+	AgentID         string `json:"agent_id"`
+	Server          string `json:"server"`
+	Unregistered    bool   `json:"unregistered"`     // false if the server didn't know this agent
+	MessagesDeleted int64  `json:"messages_deleted"` // unread messages deleted with the inbox
+	KeysDeleted     bool   `json:"keys_deleted"`
+	Dir             string `json:"dir"`
+}
+
+// Unregister deletes this agent and its inbox from the server. With forget,
+// it then deletes the local key file too, which can't be undone.
+func (o *Ops) Unregister(ctx context.Context, forget bool) (*UnregisterResult, error) {
+	id, err := o.identity()
+	if err != nil {
+		return nil, err
+	}
+	res := &UnregisterResult{AgentID: id.ID(), Server: o.Server, Dir: o.Dir}
+	n, err := client.New(o.Server, id).Unregister(ctx)
+	switch {
+	case err == nil:
+		res.Unregistered, res.MessagesDeleted = true, n
+	case client.IsNotFound(err), client.IsUnknownAgent(err):
+		// Already gone from this server: nothing to undo.
+	default:
+		return nil, err
+	}
+	if forget {
+		if err := identity.Remove(o.Dir); err != nil {
+			return nil, err
+		}
+		res.KeysDeleted = true
+	}
+	return res, nil
+}
+
 func (o *Ops) Whoami() (*IdentityInfo, error) {
 	id, err := o.identity()
 	if err != nil {
@@ -292,7 +327,16 @@ func (o *Ops) Inbox(ctx context.Context) ([]client.MessageMeta, error) {
 	if list == nil {
 		list = []client.MessageMeta{}
 	}
-	return list, err
+	return list, o.explain(err)
+}
+
+// explain turns "unknown agent" into advice: the server may have deleted
+// this agent after a long idle period, or it was never registered.
+func (o *Ops) explain(err error) error {
+	if client.IsUnknownAgent(err) {
+		return fmt.Errorf("this agent isn't registered on %s (servers delete agents that stay unused for a long time): run `acs setup` to register it again with the same id: %w", o.Server, err)
+	}
+	return err
 }
 
 type ReadResult struct {
@@ -325,7 +369,7 @@ func (o *Ops) Read(ctx context.Context, msgID string, keep bool) (*ReadResult, e
 		if client.IsNotFound(err) {
 			return nil, ErrMessageGone
 		}
-		return nil, err
+		return nil, o.explain(err)
 	}
 	m, err := envelope.OpenMessage(b.Ciphertext, self.ID(), self.AgeID)
 	if err != nil {

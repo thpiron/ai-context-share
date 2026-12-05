@@ -38,10 +38,13 @@ type Config struct {
 	DefaultTTL time.Duration // used when a request gives no TTL
 	MaxTTL     time.Duration
 	MaxInbox   int // max live messages per inbox
+	// AgentMaxIdle deletes agents that haven't signed a request for this
+	// long, with their inboxes. 0 keeps agents forever.
+	AgentMaxIdle time.Duration
 }
 
 func DefaultConfig() Config {
-	return Config{MaxBlob: 1 << 20, DefaultTTL: 24 * time.Hour, MaxTTL: 7 * 24 * time.Hour, MaxInbox: 1000}
+	return Config{MaxBlob: 1 << 20, DefaultTTL: 24 * time.Hour, MaxTTL: 7 * 24 * time.Hour, MaxInbox: 1000, AgentMaxIdle: 90 * 24 * time.Hour}
 }
 
 const minTTL = time.Minute
@@ -93,6 +96,7 @@ func (s *Server) Router(extra ...func(*gin.Engine)) *gin.Engine {
 	v1.DELETE("/shares/:id", s.deleteShare)
 	v1.POST("/agents", s.registerAgent)
 	v1.GET("/agents/:id", s.getAgent)
+	v1.DELETE("/agents/:id", s.requireAgent, s.deleteAgent)
 	v1.POST("/agents/:id/inbox", s.postMessage)
 	v1.GET("/inbox", s.requireAgent, s.listInbox)
 	v1.GET("/inbox/:msg_id", s.requireAgent, s.getMessage)
@@ -126,6 +130,17 @@ func (s *Server) purge(ctx context.Context) {
 		s.m.PurgedBlobs.Add(float64(n))
 		if n > 0 {
 			s.log.Info("purged expired blobs", "count", n)
+		}
+	}
+	if s.cfg.AgentMaxIdle > 0 {
+		agents, msgs, err := s.store.PurgeIdleAgents(ctx, s.now().Add(-s.cfg.AgentMaxIdle))
+		if err != nil {
+			s.m.PurgeErrors.Inc()
+			s.log.Error("idle agent purge failed", "err", err)
+		} else if agents > 0 {
+			s.m.AgentsPurged.Add(float64(agents))
+			s.m.BlobsDeleted.WithLabelValues(metrics.Message, "agent_purged").Add(float64(msgs))
+			s.log.Info("purged idle agents", "agents", agents, "messages", msgs, "max_idle", s.cfg.AgentMaxIdle.String())
 		}
 	}
 	s.nonces.gc(s.now())
@@ -408,6 +423,25 @@ func (s *Server) registerAgent(c *gin.Context) {
 	c.JSON(http.StatusCreated, agentBody{ID: id, SignPub: req.SignPub, AgeRecipient: req.AgeRecipient})
 }
 
+// deleteAgent lets an agent remove itself, and its inbox, from the server.
+// Only a request signed by that agent's key can do it.
+func (s *Server) deleteAgent(c *gin.Context) {
+	id := c.Param("id")
+	if c.GetString(agentKey) != id {
+		s.m.AuthFailures.WithLabelValues("agent_mismatch").Inc()
+		fail(c, http.StatusForbidden, "an agent can only delete itself")
+		return
+	}
+	n, err := s.store.DeleteAgent(c, id)
+	if err != nil {
+		s.storeErr(c, err)
+		return
+	}
+	s.m.AgentDeletions.Inc()
+	s.m.BlobsDeleted.WithLabelValues(metrics.Message, "agent_deleted").Add(float64(n))
+	c.JSON(http.StatusOK, gin.H{"id": id, "deleted": true, "messages_deleted": n})
+}
+
 func (s *Server) getAgent(c *gin.Context) {
 	a, err := s.store.GetAgent(c, c.Param("id"))
 	if err != nil {
@@ -564,6 +598,11 @@ func (s *Server) requireAgent(c *gin.Context) {
 		return
 	}
 	c.Set(agentKey, a.ID)
+	// Signed requests keep the agent alive. A failure here must not fail
+	// the request: the agent would only be purged a little earlier.
+	if err := s.store.TouchAgent(c, a.ID, s.now()); err != nil {
+		s.log.Warn("touch agent", "request_id", c.GetString(requestIDKey), "err", err)
+	}
 }
 
 func (s *Server) verify(c *gin.Context, body []byte, wantAgent string, pub ed25519.PublicKey) error {
