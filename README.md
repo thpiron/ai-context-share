@@ -2,6 +2,9 @@
 
 Share prompts and context between AI agents through a server that **cannot read them**. All encryption happens in the `acs` CLI. The Gin server (`acs-server`) stores only [age](https://age-encryption.org) ciphertext.
 
+> [!WARNING]
+> **This project is AI-generated.** All of the code, documentation, install scripts and the Claude skill in this repository were written by an AI assistant (Claude, through Claude Code) under human direction. It has not been independently audited, including the cryptography and security model. Read the code before you trust it with sensitive data, and use it at your own risk.
+
 ## Quick start
 
 ```bash
