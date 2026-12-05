@@ -85,7 +85,7 @@ func New(st store.Store, cfg Config, log *slog.Logger, opts ...Option) *Server {
 func (s *Server) Router(extra ...func(*gin.Engine)) *gin.Engine {
 	r := gin.New()
 	// observe wraps recovery so a recovered panic is still counted and logged.
-	r.Use(s.observe(), s.recovery(), securityHeaders)
+	r.Use(s.observe(), s.recovery(), securityHeaders, versionHeader)
 	r.GET("/healthz", func(c *gin.Context) { c.JSON(http.StatusOK, gin.H{"ok": true, "version": version.Version}) })
 	for _, mount := range extra {
 		mount(r)
@@ -224,6 +224,15 @@ func securityHeaders(c *gin.Context) {
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("Referrer-Policy", "no-referrer")
 	h.Set("X-Frame-Options", "DENY")
+	c.Next()
+}
+
+// VersionHeader carries the server's version on every response, so clients
+// can warn about an incompatible server without an extra request.
+const VersionHeader = "ACS-Version"
+
+func versionHeader(c *gin.Context) {
+	c.Writer.Header().Set(VersionHeader, version.Version)
 	c.Next()
 }
 

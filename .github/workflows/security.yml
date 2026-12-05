@@ -1,0 +1,56 @@
+name: Security
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  schedule:
+    # Weekly, so newly published vulnerabilities are caught without a push.
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  govulncheck:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: make wasm
+      # Reports only vulnerabilities in code that is actually called. The Go
+      # version comes from go.mod, so standard library fixes are caught too.
+      - run: go install golang.org/x/vuln/cmd/govulncheck@latest
+      - name: govulncheck
+        run: govulncheck ./...
+      - name: govulncheck (WebAssembly decryptor)
+        run: GOOS=js GOARCH=wasm govulncheck ./cmd/acs-wasm
+
+  codeql:
+    # Code scanning on a private repository needs GitHub Advanced Security;
+    # this job runs once the repository is public.
+    if: ${{ !github.event.repository.private }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: github/codeql-action/init@v3
+        with:
+          languages: go
+          build-mode: manual
+          queries: security-extended
+      - name: Build
+        run: |
+          make wasm
+          go build ./...
+      - uses: github/codeql-action/analyze@v3
+        with:
+          category: /language:go

@@ -11,11 +11,15 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/thpiron/ai-context-share/internal/identity"
+	"github.com/thpiron/ai-context-share/internal/installer"
 	"github.com/thpiron/ai-context-share/internal/sigauth"
+	"github.com/thpiron/ai-context-share/internal/version"
 )
 
 type Client struct {
@@ -104,6 +108,7 @@ func (c *Client) do(ctx context.Context, method, path string, in any, sign bool,
 		return err
 	}
 	defer resp.Body.Close()
+	checkServerVersion(resp.Header.Get("ACS-Version"))
 	data, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return err
@@ -122,6 +127,40 @@ func (c *Client) do(ctx context.Context, method, path string, in any, sign bool,
 		return json.Unmarshal(data, out)
 	}
 	return nil
+}
+
+// Warn receives the warning about an incompatible server, at most once per
+// process. It writes to stderr, which is safe for the CLI and for the MCP
+// server, whose protocol uses stdout.
+var Warn = func(msg string) { fmt.Fprintln(os.Stderr, "acs: warning:", msg) }
+
+var versionWarned sync.Once
+
+func checkServerVersion(server string) {
+	if msg := VersionWarning(version.Version, server); msg != "" {
+		versionWarned.Do(func() { Warn(msg) })
+	}
+}
+
+// VersionWarning explains how to fix an incompatible client and server, or
+// returns "" when they are compatible or either version is unknown.
+func VersionWarning(client, server string) string {
+	switch version.Check(client, server) {
+	case version.ClientOlder:
+		return fmt.Sprintf("acs %s may not work with this server, which runs %s. Update acs: %s", client, server, installer.ReleasePage(server))
+	case version.ServerOlder:
+		return fmt.Sprintf("this server runs %s, older than acs %s, and they may not work together. Ask its operator to update it, or install acs %s: %s", server, client, server, installer.ReleasePage(server))
+	}
+	return ""
+}
+
+// ServerVersion returns the version the server reports, or "" if it reports none.
+func (c *Client) ServerVersion(ctx context.Context) (string, error) {
+	var out struct {
+		Version string `json:"version"`
+	}
+	err := c.do(ctx, http.MethodGet, "/healthz", nil, false, nil, &out)
+	return out.Version, err
 }
 
 func blobReq(ct []byte, o BlobOptions) map[string]any {

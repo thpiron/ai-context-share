@@ -12,6 +12,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/thpiron/ai-context-share/internal/client"
 	"github.com/thpiron/ai-context-share/internal/mcpserver"
 	"github.com/thpiron/ai-context-share/internal/ops"
 	"github.com/thpiron/ai-context-share/internal/version"
@@ -37,7 +38,7 @@ func main() {
 	root.PersistentFlags().StringVar(&flagServer, "server", def, "server URL (ACS_SERVER)")
 	root.PersistentFlags().BoolVar(&flagJSON, "json", false, "machine-readable JSON output")
 	root.AddCommand(shareCmd(), fetchCmd(), deleteCmd(), initCmd(), registerCmd(), unregisterCmd(), setupCmd(), whoamiCmd(),
-		contactsCmd(), sendCmd(), inboxCmd(), readCmd(), retractCmd(), mcpCmd())
+		contactsCmd(), sendCmd(), inboxCmd(), readCmd(), retractCmd(), mcpCmd(), versionCmd())
 	if err := root.Execute(); err != nil {
 		if flagJSON {
 			_ = json.NewEncoder(os.Stdout).Encode(map[string]string{"error": err.Error()})
@@ -261,6 +262,39 @@ func whoamiCmd() *cobra.Command {
 				emit(info, func() { fmt.Println(info.AgentID) })
 				return nil
 			})
+		},
+	}
+}
+
+func versionCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "version",
+		Short: "Print the versions of acs and of the server, and whether they work together",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			client.Warn = func(string) {} // reported below instead
+			server, err := client.New(flagServer, nil).ServerVersion(ctx)
+			if err != nil {
+				return fmt.Errorf("acs %s; cannot reach %s: %w", version.Version, flagServer, err)
+			}
+			compat := map[version.Compat]string{version.Unknown: "unknown", version.Compatible: "yes",
+				version.ClientOlder: "no", version.ServerOlder: "no"}[version.Check(version.Version, server)]
+			warning := client.VersionWarning(version.Version, server)
+			emit(map[string]string{"client": version.Version, "server": server, "server_url": flagServer,
+				"compatible": compat, "warning": warning}, func() {
+				if server == "" {
+					server = "unknown"
+				}
+				fmt.Printf("acs     %s\nserver  %s (%s)\n", version.Version, server, flagServer)
+				if warning != "" {
+					fmt.Println("\nwarning:", warning)
+				} else if compat == "unknown" {
+					fmt.Println("\nCompatibility is checked only between release builds.")
+				}
+			})
+			return nil
 		},
 	}
 }

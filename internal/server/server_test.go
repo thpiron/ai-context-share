@@ -22,6 +22,7 @@ import (
 	"github.com/thpiron/ai-context-share/internal/envelope"
 	"github.com/thpiron/ai-context-share/internal/sigauth"
 	"github.com/thpiron/ai-context-share/internal/store"
+	"github.com/thpiron/ai-context-share/internal/version"
 )
 
 func newTestServer(t *testing.T, cfg Config) *httptest.Server {
@@ -228,6 +229,9 @@ func TestSecurityHeaders(t *testing.T) {
 	resp.Body.Close()
 	if !strings.Contains(resp.Header.Get("Content-Security-Policy"), "default-src 'self'") || resp.Header.Get("Referrer-Policy") != "no-referrer" {
 		t.Fatalf("headers: %v", resp.Header)
+	}
+	if resp.Header.Get(VersionHeader) != version.Version {
+		t.Fatalf("%s = %q, want %q", VersionHeader, resp.Header.Get(VersionHeader), version.Version)
 	}
 }
 

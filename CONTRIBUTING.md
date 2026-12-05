@@ -13,6 +13,7 @@ make build          # browser decryptor (make wasm), then bin/acs and bin/acs-se
 make test           # unit tests, SQLite
 make e2e            # real server + real CLI; also checks that no plaintext reaches the database, logs or metrics
 make e2e-postgres   # store tests and e2e against a throwaway Postgres container
+make vulncheck      # govulncheck on the CLI, the server and the browser decryptor
 make dist           # cross-compile acs for 6 platforms into dist/ (for acs-server -dist-dir)
 make release VERSION=v0.0.0-test   # everything a GitHub release publishes, in dist/release/
 make docker         # build the image
@@ -45,7 +46,7 @@ make build dist
 
 ## Pull requests
 
-- Keep each change focused, and add tests. CI runs `gofmt`, `go vet`, the unit tests on Linux, macOS and Windows, the end-to-end tests on SQLite and Postgres, and a Docker build.
+- Keep each change focused, and add tests. CI runs `gofmt`, `go vet`, the unit tests on Linux, macOS and Windows, the end-to-end tests on SQLite and Postgres, and a Docker build. A security workflow runs `govulncheck` and CodeQL on every push and weekly, and Dependabot proposes dependency updates.
 - **The server must never see plaintext or keys.** Anything that touches encryption, signatures, logging or metrics needs a test proving that. `scripts/e2e.sh` already checks the database, logs and metrics for a plaintext marker.
 - **Never log or label metrics with IDs, tokens or content.** Use route templates, as the existing code does.
 - If you change the wire format, update `docs/PROTOCOL.md` in the same PR. Breaking changes need a new version label (`acs-msg-v2`, …).

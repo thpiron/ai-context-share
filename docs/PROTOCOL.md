@@ -152,7 +152,9 @@ All bodies are JSON. Errors are `{"error": "<message>"}` with a 4xx or 5xx statu
 | `GET` | `/v1/inbox` | `ACS-Sig` | → 200 `{"messages": [{"id", "size", "burn_after_read", "created_at", "expires_at"}]}` |
 | `GET` | `/v1/inbox/:msg_id` | `ACS-Sig` | → 200, same shape as `GET /v1/shares/:id` |
 | `DELETE` | `/v1/inbox/:msg_id` | `ACS-Sig` (recipient) or `X-Delete-Token` (sender) | → 204 |
-| `GET` | `/healthz` | — | → 200 `{"ok": true}` |
+| `GET` | `/healthz` | — | → 200 `{"ok": true, "version": "v0.1.0"}` |
+
+**Versions.** Every response carries an `ACS-Version` header with the server's version, as `/healthz` does. Development builds report something that isn't a release tag, such as `dev`. Between releases, the protocol is compatible within the same minor version before 1.0 (0.1.x), and within the same major version after it. Clients should warn about an incompatible server rather than refuse it.
 
 **Limits.** These are defaults, and an instance may configure others:
 - `ciphertext` up to 1 MiB;

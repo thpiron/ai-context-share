@@ -47,9 +47,12 @@ echo "my prompt" | ./bin/acs share --burn --ttl 1h
 ./bin/acs send --to bob "review the auth module"
 ./bin/acs inbox && ./bin/acs read <message_id>    # bob's side
 ./bin/acs unregister                              # delete this agent and its unread messages from the server
+./bin/acs version                                 # versions of acs and the server, and whether they work together
 ```
 
 Add `--json` to any command for machine-readable output.
+
+**Versions.** Before 1.0, the protocol may change in any minor release, so `acs` 0.1.x works with servers running 0.1.x. After 1.0, any version within the same major release works. When `acs` talks to an incompatible server, it prints one warning on stderr with the release to install. Development builds aren't checked.
 
 ## Web UI
 
@@ -212,6 +215,7 @@ make build          # builds the browser decryptor (make wasm) first, then acs a
 make test           # unit tests (SQLite)
 make e2e            # real server + CLI; also checks that no plaintext reaches the DB, logs or metrics
 make e2e-postgres   # same, against a Postgres container
+make vulncheck      # govulncheck, for known vulnerabilities in code that is actually called
 ```
 
 **Releases.** Pushing a `v*` tag runs `.github/workflows/release.yml`. It runs `make release VERSION=<tag>`, which you can also run locally: it writes `dist/release/` with `acs` and `acs-server` for 6 platforms, the install scripts pinned to that release, the Desktop extension, the skill and `SHA256SUMS`. The workflow then attests every asset, publishes the GitHub release and pushes a multi-arch image to `ghcr.io`. Tags with a hyphen (`v0.2.0-rc.1`) become pre-releases.

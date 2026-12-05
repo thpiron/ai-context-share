@@ -1,4 +1,4 @@
-.PHONY: build wasm dist release test e2e e2e-postgres install install-skill docker clean
+.PHONY: build wasm dist release test vulncheck e2e e2e-postgres install install-skill docker clean
 
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS := -s -w -X github.com/thpiron/ai-context-share/internal/version.Version=$(VERSION)
@@ -38,6 +38,11 @@ release: wasm
 
 test:
 	go test ./...
+
+# Needs govulncheck: go install golang.org/x/vuln/cmd/govulncheck@latest
+vulncheck: wasm
+	govulncheck ./...
+	GOOS=js GOARCH=wasm govulncheck ./cmd/acs-wasm
 
 e2e:
 	scripts/e2e.sh
