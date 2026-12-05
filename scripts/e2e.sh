@@ -2,6 +2,8 @@
 # End-to-end test: real server + real CLI, and proof the DB holds no plaintext.
 # Usage: scripts/e2e.sh [ACS_DB dsn]   (default: SQLite in a temp dir)
 set -euo pipefail
+# Note: with pipefail, "cmd | grep -q" can fail when grep exits early and cmd
+# gets SIGPIPE. Capture output first, then grep a here-string.
 cd "$(dirname "$0")/.."
 go build -o bin/ ./cmd/...
 ACS=$PWD/bin/acs
@@ -81,7 +83,7 @@ E=$TMP/erin; ACS_HOME=$E $ACS setup >/dev/null; EID=$(ACS_HOME=$E $ACS whoami)
 LIST=$(./bin/acs-server agents list -db "$DB" 2>&1) || fail "agents list: $LIST"
 grep -q "^$EID " <<<"$LIST" || fail "agents list misses erin ($EID): $LIST"
 [[ $(./bin/acs-server agents list -db "$DB" -json | jq 'length') -ge 3 ]] || fail "agents list -json"
-./bin/acs-server agents delete -db "$DB" "$EID" | grep -q "deleted $EID" || fail "operator delete"
+OUT=$(./bin/acs-server agents delete -db "$DB" "$EID") && grep -q "deleted $EID" <<<"$OUT" || fail "operator delete: $OUT"
 ./bin/acs-server agents delete -db "$DB" "$EID" 2>/dev/null && fail "operator delete twice"
 ./bin/acs-server agents delete -db "$DB" not-an-id 2>/dev/null && fail "operator delete accepted a bad id"
 ACS_HOME=$E $ACS inbox >/dev/null 2>&1 && fail "operator-deleted agent still authenticates"
@@ -89,7 +91,7 @@ ok "operator agents list / delete"
 
 sleep 3   # every agent so far is now idle for > 2s (last use is recorded at most hourly)
 F=$TMP/frank; ACS_HOME=$F $ACS setup >/dev/null   # fresh agent: not idle
-./bin/acs-server agents purge -db "$DB" -idle 2s -dry-run | grep -q "would delete $AID" || fail "purge dry run"
+OUT=$(./bin/acs-server agents purge -db "$DB" -idle 2s -dry-run) && grep -q "would delete $AID" <<<"$OUT" || fail "purge dry run: $OUT"
 ACS_HOME=$A $ACS inbox >/dev/null || fail "dry run deleted something"
 P=$(./bin/acs-server agents purge -db "$DB" -idle 2s); grep -qE "deleted [1-9][0-9]* agents" <<<"$P" || fail "purge -idle"
 OUTA=$(ACS_HOME=$A $ACS inbox 2>&1 || true); grep -q "run .acs setup." <<<"$OUTA" || fail "purged agent gets no hint: $OUTA"
