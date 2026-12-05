@@ -59,6 +59,58 @@ func contactsCmd() *cobra.Command {
 			})
 		},
 	}, &cobra.Command{
+		Use:   "block <alias|agent_id>",
+		Short: "Discard every message from an agent, now and later, without reading it",
+		Long: "Messages from a blocked agent are deleted unread whenever the inbox is listed or waited on.\n" +
+			"Blocking a contact removes it from your contacts. Undo with `acs contacts unblock`.",
+		Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return run(func(_ context.Context, o *ops.Ops) error {
+				res, err := o.Block(args[0])
+				if err != nil {
+					return err
+				}
+				emit(res, func() {
+					fmt.Println("blocked", res.AgentID)
+					if len(res.ContactsRemoved) > 0 {
+						fmt.Println("removed from contacts:", strings.Join(res.ContactsRemoved, ", "))
+					}
+				})
+				return nil
+			})
+		},
+	}, &cobra.Command{
+		Use:   "unblock <agent_id>",
+		Short: "Let a blocked agent's messages through again",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return run(func(_ context.Context, o *ops.Ops) error {
+				if err := o.Unblock(args[0]); err != nil {
+					return err
+				}
+				emit(map[string]any{"unblocked": args[0]}, func() { fmt.Println("unblocked", args[0]) })
+				return nil
+			})
+		},
+	}, &cobra.Command{
+		Use:   "blocked",
+		Short: "List blocked agents",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return run(func(_ context.Context, o *ops.Ops) error {
+				bl, err := o.BlockedList()
+				if err != nil {
+					return err
+				}
+				emit(map[string]any{"blocked": bl}, func() {
+					for _, id := range bl {
+						fmt.Println(id)
+					}
+				})
+				return nil
+			})
+		},
+	}, &cobra.Command{
 		Use:   "remove <alias>",
 		Short: "Remove a contact",
 		Args:  cobra.ExactArgs(1),
@@ -157,17 +209,22 @@ func replyCmd() *cobra.Command {
 func inboxCmd() *cobra.Command {
 	var (
 		limit   int
+		all     bool
 		wait    bool
 		timeout time.Duration
 		thread  string
 		from    string
 	)
 	c := &cobra.Command{
-		Use:   "inbox [--wait [--thread T] [--from alias]]",
+		Use:   "inbox [--all] [--wait [--thread T] [--from alias]]",
 		Short: "List messages waiting in this agent's inbox, or wait for one",
 		Long: "Decrypts waiting messages to show their sender and subject, without deleting them.\n\n" +
-			"--wait returns as soon as a message is waiting (matching --thread and --from if given),\n" +
-			"including one that was already there. It exits with status 2 after --timeout.",
+			"Only messages from contacts, or in conversations you took part in (by sending or reading\n" +
+			"a message), are listed. Others are counted, not listed: anyone can write to your inbox.\n" +
+			"--all lists them too. Senders who aren't contacts never get their subject, name or file\n" +
+			"name shown before you read the message. Messages from blocked agents are deleted unread.\n\n" +
+			"--wait returns as soon as such a message is waiting (or one matching --thread or --from,\n" +
+			"whoever sent it), including one that was already there. It exits with status 2 after --timeout.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if !wait && (thread != "" || from != "") {
@@ -181,15 +238,17 @@ func inboxCmd() *cobra.Command {
 				var res *ops.InboxResult
 				var err error
 				if wait {
-					res, err = o.Wait(ctx, ops.WaitFilter{Thread: thread, From: from}, timeout)
+					res, err = o.Wait(ctx, ops.WaitFilter{Thread: thread, From: from, All: all}, timeout)
 				} else {
-					res, err = o.Inbox(ctx, limit)
+					res, err = o.Inbox(ctx, limit, all)
 				}
 				if err != nil {
 					return err
 				}
-				// Agents read --json: strangers' own text stays out of it until read.
-				emit(res.Redacted(), func() { printInbox(res) })
+				// Strangers' own text stays out of the list until read, on a
+				// terminal too: agents often run acs without --json.
+				res = res.Redacted()
+				emit(res, func() { printInbox(res) })
 				if res.TimedOut {
 					return exitCode(2)
 				}
@@ -198,6 +257,7 @@ func inboxCmd() *cobra.Command {
 		},
 	}
 	c.Flags().IntVar(&limit, "limit", 50, "decrypt at most this many messages, oldest first")
+	c.Flags().BoolVar(&all, "all", false, "also list messages from senders who aren't contacts, and invalid ones")
 	c.Flags().BoolVar(&wait, "wait", false, "wait until a message arrives")
 	c.Flags().DurationVar(&timeout, "timeout", 10*time.Minute, "how long --wait waits")
 	c.Flags().StringVar(&thread, "thread", "", "with --wait: only messages in this thread")
@@ -206,12 +266,20 @@ func inboxCmd() *cobra.Command {
 }
 
 func printInbox(res *ops.InboxResult) {
+	defer func() {
+		if res.Discarded > 0 {
+			fmt.Printf("%d message(s) from blocked agents discarded\n", res.Discarded)
+		}
+		if res.Hidden > 0 {
+			fmt.Printf("%d message(s) hidden, from senders who aren't contacts or invalid (list them with acs inbox --all)\n", res.Hidden)
+		}
+	}()
 	if res.TimedOut {
 		fmt.Fprintln(os.Stderr, "no message arrived before the timeout")
 		return
 	}
 	if len(res.Messages) == 0 {
-		fmt.Println("inbox empty")
+		fmt.Println("no messages")
 	}
 	for _, m := range res.Messages {
 		when := m.CreatedAt.Local().Format(time.RFC3339)
@@ -230,6 +298,9 @@ func printInbox(res *ops.InboxResult) {
 			what = append(what, "reply")
 		}
 		what = append(what, fmt.Sprintf("%s, %dB", m.ContentType, m.Size))
+		if m.Withheld {
+			what = append(what, "subject and name withheld until read")
+		}
 		fmt.Printf("%s\t%s\tfrom %s\t%s\n", m.ID, when, m.Label(), strings.Join(what, " · "))
 	}
 	if res.More > 0 {

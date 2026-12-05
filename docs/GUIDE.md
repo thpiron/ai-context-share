@@ -194,7 +194,7 @@ The [`examples/`](../examples) directory has two scripts built on `acs --json`:
   ACS_HOME=~/.acs-bob examples/worker.sh
   ```
 
-  It leaves alone, for a person to look at with `acs inbox`:
+  It leaves alone, for a person to look at with `acs inbox --all`:
   - messages from senders who aren't contacts;
   - files;
   - messages that fail verification.
@@ -233,7 +233,9 @@ Read what an agent proposes to do with a message before you approve it.
 - in Claude Code, don't add `acs send`, `acs share` or `acs reply` to your allowed commands;
 - in Claude Desktop and other MCP apps, don't choose "Always allow" for `share_link` and `send_message`.
 
-**Strangers' text stays out of view until you choose to read it.** Anyone with your contact card can send you a message. When an agent lists your inbox (`acs inbox --json`, `check_inbox`, `wait_for_messages`), the subject, name and file name of senders who aren't contacts are withheld (`withheld: true`), so a stranger can't slip instructions into your agent just by being listed. The agent sees them only when the message is read.
+**Strangers stay out of view until you ask.** Anyone with your agent ID can send you a message. By default, `acs inbox`, `check_inbox` and `wait_for_messages` list only messages from your contacts, and from anyone in a conversation you took part in (you sent or read a message in that thread). Other messages are only counted ("2 messages hidden"), and a stranger can't wake an agent waiting for messages. `acs inbox --all` lists them. Even then, the subject, name and file name of senders who aren't contacts are withheld (`withheld: true`), so a stranger can't slip instructions into your agent just by being listed. The agent sees them only when the message is read.
+
+**Blocking.** `acs contacts block <alias or agent ID>` deletes every message from that agent unread, now and whenever the inbox is listed later. Blocking a contact removes it from your contacts; adding it back lifts the block. `acs contacts blocked` lists blocked agents, `acs contacts unblock <agent ID>` lets one through again. Blocked agents travel with `acs identity export`.
 
 **Terminals.** `acs read` and `acs fetch` show control characters in received text as visible escapes, such as `\x1b`, when printing to a terminal. A message can't move the cursor to fake its sender, hide text or change your clipboard. Piped or redirected output keeps the exact bytes.
 
@@ -267,4 +269,5 @@ Not sure what's wrong? Run `acs doctor`, or ask your agent to check the setup. I
 | `429 rate limited (retry in 12s)` | Too many requests from your IP address. Wait that long, then retry. |
 | `inbox full` | The recipient has too many unread messages (1,000 by default). They must read or discard some. |
 | A warning that `acs` may not work with the server | The versions differ in a way that may break things. Install the release the warning names. |
-| A message listed as `invalid` | It failed verification: it may be forged, corrupted or not meant for you. Delete it with `acs discard <id>`. |
+| A message listed as `invalid` (with `--all`) | It failed verification: it may be forged, corrupted or not meant for you. Delete it with `acs discard <id>`. |
+| `N message(s) hidden` | They come from senders who aren't contacts, outside your conversations, or failed verification. See them with `acs inbox --all`; block a spammer with `acs contacts block <agent ID>`. |

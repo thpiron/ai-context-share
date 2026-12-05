@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 
@@ -143,5 +144,99 @@ func TestDoctor(t *testing.T) {
 	o.Server = "http://acs.invalid"
 	if s := statuses(o.Doctor(ctx, false)); s["https"] != CheckWarn {
 		t.Fatalf("http: %v", s)
+	}
+}
+
+// Messages are listed from contacts and in conversations this agent is part
+// of; the rest is counted. Blocked senders' messages are deleted unread.
+func TestInboxFilter(t *testing.T) {
+	ctx := context.Background()
+	url := startServer(t)
+	t.Setenv("ACS_SERVER", "")
+	agent := func(name string) (*Ops, string) {
+		o := &Ops{Dir: t.TempDir(), Server: url}
+		info, err := o.Setup(ctx, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return o, info.AgentID
+	}
+	alice, aid := agent("Alice")
+	bob, bid := agent("Bob")
+	carol, cid := agent("Carol")
+	if _, err := alice.ContactsAdd(ctx, "bob", bid); err != nil {
+		t.Fatal(err)
+	}
+	send := func(from *Ops, to, text string) *SendResult {
+		t.Helper()
+		r, err := from.Send(ctx, []string{to}, Text([]byte(text)), SendOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	inbox := func(all bool) *InboxResult {
+		t.Helper()
+		r, err := alice.Inbox(ctx, 50, all)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+
+	send(bob, aid, "from a contact")
+	send(carol, aid, "from a stranger")
+	if r := inbox(false); len(r.Messages) != 1 || r.Messages[0].From != bid || r.Hidden != 1 {
+		t.Fatalf("default list: %+v", r)
+	}
+	if r := inbox(true); len(r.Messages) != 2 || r.Hidden != 0 {
+		t.Fatalf("--all: %+v", r)
+	}
+
+	// Alice writes to carol: carol's answer in that thread is listed.
+	sent := send(alice, cid, "question")
+	ms, err := carol.Inbox(ctx, 50, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var q string
+	for _, m := range ms.Messages {
+		if m.Thread == sent.Thread {
+			q = m.ID
+		}
+	}
+	if _, err := carol.Reply(ctx, q, false, Text([]byte("answer")), SendOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if r := inbox(false); len(r.Messages) != 2 || r.Hidden != 1 {
+		t.Fatalf("answer in a known thread: %+v", r)
+	}
+	// An unfiltered wait ignores the stranger; a thread wait doesn't.
+	PollInterval = 10 * time.Millisecond
+	if w, err := alice.Wait(ctx, WaitFilter{From: cid}, time.Second); err != nil || len(w.Messages) != 2 {
+		t.Fatalf("wait --from: %+v, %v", w, err)
+	}
+
+	// Blocking: removed from contacts, messages deleted unread.
+	b, err := alice.Block("bob")
+	if err != nil || b.AgentID != bid || len(b.ContactsRemoved) != 1 {
+		t.Fatalf("block: %+v, %v", b, err)
+	}
+	send(bob, aid, "again")
+	if r := inbox(true); r.Discarded != 2 || len(r.Messages) != 2 {
+		t.Fatalf("blocked: %+v", r)
+	}
+	if r := inbox(true); r.Discarded != 0 {
+		t.Fatalf("blocked messages not deleted: %+v", r)
+	}
+	if _, err := alice.Block(aid); err == nil {
+		t.Fatal("blocked itself")
+	}
+	// Adding a blocked agent as a contact lifts the block.
+	if c, err := alice.ContactsAdd(ctx, "bob", bid); err != nil || len(c.Warnings) == 0 {
+		t.Fatalf("re-add: %+v, %v", c, err)
+	}
+	if bl, _ := alice.BlockedList(); len(bl) != 0 {
+		t.Fatalf("still blocked: %v", bl)
 	}
 }

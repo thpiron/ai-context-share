@@ -9,16 +9,19 @@ import (
 
 	"filippo.io/age"
 	"filippo.io/age/armor"
+
+	"github.com/thpiron/ai-context-share/internal/envelope"
 )
 
-// bundle is an exported identity: keys, name and contacts.
+// bundle is an exported identity: keys, name, contacts and blocked senders.
 type bundle struct {
 	Version  int        `json:"version"`
 	Identity fileFormat `json:"identity"`
 	Contacts Contacts   `json:"contacts"`
+	Blocked  Blocked    `json:"blocked,omitempty"`
 }
 
-// Export returns the identity and contacts of dir, encrypted with a
+// Export returns the identity, contacts and blocked senders of dir, encrypted with a
 // passphrase (age scrypt) and ASCII-armored.
 func Export(dir string, passphrase []byte) ([]byte, error) {
 	if len(passphrase) == 0 {
@@ -32,7 +35,11 @@ func Export(dir string, passphrase []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	pt, err := json.Marshal(bundle{Version: 1, Identity: id.file(), Contacts: cs})
+	bl, err := LoadBlocked(dir)
+	if err != nil {
+		return nil, err
+	}
+	pt, err := json.Marshal(bundle{Version: 1, Identity: id.file(), Contacts: cs, Blocked: bl})
 	if err != nil {
 		return nil, err
 	}
@@ -114,6 +121,20 @@ func Import(dir string, data, passphrase []byte, force bool) (*ImportResult, err
 	}
 	if err := SaveContacts(dir, cs); err != nil {
 		return nil, err
+	}
+	if len(b.Blocked) > 0 {
+		bl, err := LoadBlocked(dir)
+		if err != nil {
+			return nil, err
+		}
+		for _, aid := range b.Blocked {
+			if !envelope.ValidAgentID(aid) {
+				return nil, fmt.Errorf("import: %q in the blocked list is not an agent id", aid)
+			}
+		}
+		if err := SaveBlocked(dir, append(bl, b.Blocked...)); err != nil {
+			return nil, err
+		}
 	}
 	return &ImportResult{Identity: in, ContactsAdded: added}, nil
 }

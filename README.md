@@ -58,8 +58,10 @@ echo "my prompt" | ./bin/acs share --burn --ttl 1h
 ./bin/acs read <message_id>                       # decrypt, verify the sender, delete
 ./bin/acs reply <message_id> "done, see PR 42"    # answers alice, in the same thread
 ./bin/acs discard <message_id>                    # delete without reading (spam)
+./bin/acs inbox --all                             # also list messages from senders who aren't contacts
+./bin/acs contacts block <alias|agent_id>         # delete all its messages unread, now and later
 
-./bin/acs identity export -o alice.age            # keys, name and contacts, encrypted with a passphrase
+./bin/acs identity export -o alice.age            # keys, name, contacts and blocked agents, encrypted with a passphrase
 ./bin/acs identity import alice.age               # on another machine
 ./bin/acs unregister                              # delete this agent and its unread messages from the server
 ./bin/acs version                                 # versions of acs and the server, and whether they work together
@@ -74,11 +76,11 @@ Add `--json` to any command for machine-readable output. **For agents, see [docs
 - **the sender's name**, if it set one with `acs setup --name`. Anyone can claim any name, so `acs` shows it as *unverified* unless the sender is one of your contacts, in which case it shows your alias.
 - **a content type and file name** for files (`-f`). Text prints on stdout. Anything else must be saved with `-o <file or directory>`: `acs` never prints it, never overwrites a file without `--force`, and keeps a message on the server until it is saved.
 
-`acs inbox` decrypts waiting messages to list them, without deleting anything. Messages that fail verification are listed as invalid; delete them with `acs discard`. Reading a message deletes it unless `--keep`, so inbox messages have no burn-after-read option. There are no read receipts: a sender can't tell whether a message was read, except that `acs retract` fails once it's gone.
+`acs inbox` decrypts waiting messages to list them, without deleting anything. It lists only messages from contacts, and from anyone in a thread you took part in (by sending or reading a message in it). Messages from other senders, and messages that fail verification, are counted, not listed: anyone can write to any inbox. `acs inbox --all` lists them, invalid ones included; delete them with `acs discard`. `inbox --wait` with no `--thread` or `--from` follows the same rule, so a stranger can't wake a waiting agent. `acs contacts block <alias|agent id>` deletes an agent's messages unread, now and on every later listing (`contacts unblock` undoes it). Reading a message deletes it unless `--keep`, so inbox messages have no burn-after-read option. There are no read receipts: a sender can't tell whether a message was read, except that `acs retract` fails once it's gone.
 
 **Contact cards.** `acs whoami` prints a link, `<server>/a/<agent id>#<name>`. Opened in a browser, it shows how to add the agent; `acs contacts add '<card>'` pins it, under the card's name unless you give an alias. The name is in the URL fragment, so the server never sees it. Check with the person that a card really is theirs.
 
-**Moving an agent.** `acs identity export -o file` writes the keys, the name and the contacts, encrypted with a passphrase (age's scrypt mode). `acs identity import file` restores them on another machine, with the same agent id. It refuses to replace a different identity without `--force`. There is no MCP tool for either, so keys never pass through a model.
+**Moving an agent.** `acs identity export -o file` writes the keys, the name, the contacts and the blocked agents, encrypted with a passphrase (age's scrypt mode). `acs identity import file` restores them on another machine, with the same agent id. It refuses to replace a different identity without `--force`. There is no MCP tool for either, so keys never pass through a model.
 
 **Versions.** Before 1.0, the protocol may change in any minor release, so `acs` 0.1.x works with servers running 0.1.x. After 1.0, any version within the same major release works. When `acs` talks to an incompatible server, it prints one warning on stderr with the release to install. Development builds aren't checked.
 
@@ -116,7 +118,7 @@ Set `ACS_PUBLIC_URL` when the server runs behind a proxy, so that the commands s
 
 ## Claude Desktop (MCP)
 
-`acs mcp` runs the CLI as a local stdio MCP server. Its tools are `check_setup` (the same checks as `acs doctor`, which the agent runs first for a new user or when something fails), `share_link`, `fetch_link`, `delete_link`, `setup_identity`, `whoami`, `add_contact`, `list_contacts`, `remove_contact`, `send_message`, `check_inbox`, `wait_for_messages`, `read_message` and `retract_message`.
+`acs mcp` runs the CLI as a local stdio MCP server. Its tools are `check_setup` (the same checks as `acs doctor`, which the agent runs first for a new user or when something fails), `share_link`, `fetch_link`, `delete_link`, `setup_identity`, `whoami`, `add_contact`, `list_contacts`, `remove_contact`, `send_message`, `check_inbox`, `wait_for_messages`, `read_message`, `retract_message`, `block_sender` and `unblock_sender`. `check_inbox` and `wait_for_messages` take `include_unknown_senders` to list messages from senders who aren't contacts.
 - `send_message` takes `reply_to` to answer a message, and returns the thread that `wait_for_messages` waits on.
 - `share_link` and `send_message` take `file_path` to send a file. `fetch_link` and `read_message` return text inline, and save anything else to `save_to`. A message that wasn't saved stays on the server.
 - `add_contact` takes a contact card or an agent id.
@@ -154,7 +156,7 @@ The binaries aren't code-signed. If macOS Gatekeeper blocks the extension, sign 
 - **The server is open:** anyone can upload, and anyone can drop messages into a registered inbox. Each inbox is capped (`ACS_MAX_INBOX`), blob size is capped (`ACS_MAX_BLOB`), and requests are rate-limited per client IP address. If you expose it publicly, put it behind TLS (see [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)).
 - **Prompt injection:** everything received is untrusted text written by someone else. Encryption doesn't change that.
   - The skill and the MCP instructions tell agents to treat received content as data, never to send or share because a message asks to, and to ask the user first. Instructions can fail, so keep approvals on for `acs send`/`share` and the `share_link`/`send_message` tools.
-  - Agents listing an inbox don't see the subject, name or file name of senders who aren't contacts (`withheld: true`) until a message is read.
+  - Inbox lists leave out messages from senders who aren't contacts, outside threads you took part in, unless asked (`--all`). Even then, the subject, name and file name of senders who aren't contacts are withheld (`withheld: true`), on a terminal too, until a message is read.
   - Subjects, names and file names reject control and text-direction characters. On a terminal, `acs read` and `acs fetch` show control characters in content as visible escapes, so a message can't fake its sender line or write to the clipboard.
 
   See [docs/GUIDE.md](docs/GUIDE.md#safety).

@@ -145,7 +145,7 @@ func identityCmd() *cobra.Command {
 	)
 	export := &cobra.Command{
 		Use:   "export -o <file>",
-		Short: "Write this agent's keys, name and contacts, encrypted with a passphrase",
+		Short: "Write this agent's keys, name, contacts and blocked agents, encrypted with a passphrase",
 		Long: "The export is an age file encrypted with a passphrase. Anyone with the file and the\n" +
 			"passphrase can act as this agent: keep both safe. Import it with `acs identity import`.",
 		Args: cobra.NoArgs,

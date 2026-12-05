@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -368,7 +369,19 @@ func (o *Ops) ContactsAdd(ctx context.Context, alias, ref string) (*ContactAdded
 		return nil, fmt.Errorf("alias %q already pinned to %s; remove it first", alias, old)
 	}
 	cs[alias] = agentID
-	return res, identity.SaveContacts(o.Dir, cs)
+	if err := identity.SaveContacts(o.Dir, cs); err != nil {
+		return nil, err
+	}
+	// Adding a contact is a choice to hear from it: lift a block.
+	if bl, err := identity.LoadBlocked(o.Dir); err != nil {
+		return nil, err
+	} else if bl.Has(agentID) {
+		if err := o.Unblock(agentID); err != nil {
+			return nil, err
+		}
+		res.Warnings = append(res.Warnings, "this agent was blocked: it isn't anymore")
+	}
+	return res, nil
 }
 
 func sameServer(a, b string) bool {
@@ -428,6 +441,69 @@ func (o *Ops) ContactsList() ([]Contact, error) {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Alias < out[j].Alias })
 	return out, nil
+}
+
+// Blocked says what Block changed.
+type Blocked struct {
+	AgentID         string   `json:"agent_id"`
+	ContactsRemoved []string `json:"contacts_removed,omitempty"` // aliases that pointed to it
+}
+
+// Block discards every message from an agent, now and later, unread. ref is
+// an alias or an agent id; a contact is removed, since a blocked agent can't
+// be one.
+func (o *Ops) Block(ref string) (*Blocked, error) {
+	cs, err := identity.LoadContacts(o.Dir)
+	if err != nil {
+		return nil, err
+	}
+	aid, err := cs.Resolve(ref)
+	if err != nil {
+		return nil, err
+	}
+	if self, err := identity.Load(o.Dir); err == nil && self.ID() == aid {
+		return nil, errors.New("that's this agent's own id")
+	}
+	bl, err := identity.LoadBlocked(o.Dir)
+	if err != nil {
+		return nil, err
+	}
+	if err := identity.SaveBlocked(o.Dir, append(bl, aid)); err != nil {
+		return nil, err
+	}
+	res := &Blocked{AgentID: aid}
+	for alias, id := range cs {
+		if id == aid {
+			res.ContactsRemoved = append(res.ContactsRemoved, alias)
+			delete(cs, alias)
+		}
+	}
+	sort.Strings(res.ContactsRemoved)
+	if len(res.ContactsRemoved) > 0 {
+		return res, identity.SaveContacts(o.Dir, cs)
+	}
+	return res, nil
+}
+
+// Unblock lets an agent's messages through again.
+func (o *Ops) Unblock(agentID string) error {
+	bl, err := identity.LoadBlocked(o.Dir)
+	if err != nil {
+		return err
+	}
+	if !bl.Has(agentID) {
+		return fmt.Errorf("%s isn't blocked", agentID)
+	}
+	return identity.SaveBlocked(o.Dir, slices.DeleteFunc(bl, func(id string) bool { return id == agentID }))
+}
+
+// BlockedList returns the blocked agent ids.
+func (o *Ops) BlockedList() ([]string, error) {
+	bl, err := identity.LoadBlocked(o.Dir)
+	if bl == nil {
+		bl = identity.Blocked{}
+	}
+	return bl, err
 }
 
 // explain turns "unknown agent" into advice: the server may have deleted

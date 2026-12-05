@@ -82,6 +82,7 @@ func TestExportImport(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = SaveContacts(src, Contacts{"bob": "bbbbbbbbbbbbbbbbbbbbbbbbbb"})
+	_ = SaveBlocked(src, Blocked{"dddddddddddddddddddddddddd"})
 	data, err := Export(src, []byte("correct horse"))
 	if err != nil {
 		t.Fatal(err)
@@ -100,8 +101,9 @@ func TestExportImport(t *testing.T) {
 	}
 	got, _ := Load(dst)
 	cs, _ := LoadContacts(dst)
-	if got.ID() != id.ID() || got.Name != "Alice" || cs["bob"] == "" || res.ContactsAdded != 1 {
-		t.Fatalf("imported %+v, contacts %v", got, cs)
+	bl, _ := LoadBlocked(dst)
+	if got.ID() != id.ID() || got.Name != "Alice" || cs["bob"] == "" || res.ContactsAdded != 1 || !bl.Has("dddddddddddddddddddddddddd") {
+		t.Fatalf("imported %+v, contacts %v, blocked %v", got, cs, bl)
 	}
 	// Importing the same identity again is fine; a different one needs force.
 	if _, err := Import(dst, data, []byte("correct horse"), false); err != nil {

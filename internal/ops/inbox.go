@@ -88,6 +88,10 @@ func (o *Ops) Send(ctx context.Context, to []string, c Content, opt SendOptions)
 	if err != nil {
 		return nil, err
 	}
+	// Answers in this thread are listed even from senders who aren't contacts.
+	if err := identity.RecordThread(o.Dir, m.Thread, o.clock()); err != nil {
+		return nil, err
+	}
 	out := &SendResult{ID: m.ID, Thread: m.Thread, From: self.ID()}
 	for _, aid := range ids {
 		res, err := cl.PostMessage(ctx, aid, ct, client.BlobOptions{TTL: opt.TTL})
@@ -237,7 +241,65 @@ func (r *InboxResult) Redacted() *InboxResult {
 type InboxResult struct {
 	Messages []InboxItem `json:"messages"`
 	More     int         `json:"more"` // waiting messages not decrypted (past the limit)
-	TimedOut bool        `json:"timed_out,omitempty"`
+	// Hidden counts messages left out because they come from senders who
+	// aren't contacts, outside threads this agent took part in, or failed
+	// verification. They stay on the server; list them with All.
+	Hidden int `json:"hidden,omitempty"`
+	// Discarded counts messages from blocked senders, deleted unread.
+	Discarded int  `json:"discarded,omitempty"`
+	TimedOut  bool `json:"timed_out,omitempty"`
+}
+
+// HiddenNote explains Hidden to agents.
+const HiddenNote = "Some messages are hidden: they come from senders who aren't contacts, outside conversations this agent took part in, or failed verification. Tell the user how many; list them only if the user asks."
+
+// inboxFilter decides which decrypted messages are listed.
+type inboxFilter struct {
+	all     bool
+	self    string
+	blocked identity.Blocked
+	threads map[string]bool
+}
+
+func (o *Ops) inboxFilter(self string, all bool) (*inboxFilter, error) {
+	bl, err := identity.LoadBlocked(o.Dir)
+	if err != nil {
+		return nil, err
+	}
+	ts, err := identity.KnownThreads(o.Dir, o.clock())
+	if err != nil {
+		return nil, err
+	}
+	return &inboxFilter{all: all, self: self, blocked: bl, threads: ts}, nil
+}
+
+// blocks says whether a message comes from a blocked sender.
+func (f *inboxFilter) blocks(it *InboxItem) bool { return it.Valid && f.blocked.Has(it.From) }
+
+// trusted says whether a message is listed by default: valid, and from a
+// contact, from this agent, or in a thread this agent took part in. Anyone
+// can write to any inbox, so the rest is hidden until the user asks.
+func (f *inboxFilter) trusted(it *InboxItem) bool {
+	return it.Valid && (it.FromAlias != "" || it.FromSelf || f.threads[it.Thread])
+}
+
+// sift discards messages from blocked senders and, unless f.all, leaves out
+// untrusted ones, counting both in res.
+func (o *Ops) sift(ctx context.Context, cl *client.Client, f *inboxFilter, items []InboxItem, res *InboxResult) error {
+	for _, it := range items {
+		switch {
+		case f.blocks(&it):
+			if err := cl.DeleteMessage(ctx, it.ID); err != nil && !client.IsNotFound(err) {
+				return fmt.Errorf("discard a message from blocked sender %s: %w", it.From, err)
+			}
+			res.Discarded++
+		case f.all || f.trusted(&it):
+			res.Messages = append(res.Messages, it)
+		default:
+			res.Hidden++
+		}
+	}
+	return nil
 }
 
 // peek fetches and decrypts one message without deleting it.
@@ -296,9 +358,16 @@ func (o *Ops) peekAll(ctx context.Context, cl *client.Client, self *identity.Ide
 }
 
 // Inbox lists waiting messages, oldest first, decrypting up to limit of them
-// to show their sender and subject. Nothing is deleted.
-func (o *Ops) Inbox(ctx context.Context, limit int) (*InboxResult, error) {
+// to show their sender and subject. Only messages from contacts, from this
+// agent, or in threads it took part in are listed, unless all; the others are
+// counted in Hidden. Messages from blocked senders are deleted; nothing else
+// is.
+func (o *Ops) Inbox(ctx context.Context, limit int, all bool) (*InboxResult, error) {
 	self, err := o.identity()
+	if err != nil {
+		return nil, err
+	}
+	f, err := o.inboxFilter(self.ID(), all)
 	if err != nil {
 		return nil, err
 	}
@@ -307,22 +376,29 @@ func (o *Ops) Inbox(ctx context.Context, limit int) (*InboxResult, error) {
 	if err != nil {
 		return nil, o.explain(err)
 	}
-	res := &InboxResult{}
+	res := &InboxResult{Messages: []InboxItem{}}
 	if limit > 0 && len(metas) > limit {
 		res.More = len(metas) - limit
 		metas = metas[:limit]
 	}
-	if res.Messages, err = o.peekAll(ctx, cl, self, metas); err != nil {
+	items, err := o.peekAll(ctx, cl, self, metas)
+	if err != nil {
+		return nil, err
+	}
+	if err := o.sift(ctx, cl, f, items, res); err != nil {
 		return nil, err
 	}
 	return res, nil
 }
 
-// WaitFilter selects the messages Wait returns. The zero filter matches any
+// WaitFilter selects the messages Wait returns. Thread and From are explicit
+// choices, so they match any sender. Without them, Wait returns the messages
+// Inbox lists: from contacts, this agent, or known threads, or with All any
 // message, valid or not.
 type WaitFilter struct {
 	Thread string
 	From   string // alias or agent id
+	All    bool
 }
 
 // PollInterval is how often Wait checks the inbox.
@@ -348,13 +424,18 @@ func (o *Ops) Wait(ctx context.Context, f WaitFilter, timeout time.Duration) (*I
 	if f.Thread != "" && !envelope.ValidAgentID(f.Thread) {
 		return nil, fmt.Errorf("%q is not a thread id", f.Thread)
 	}
+	filter, err := o.inboxFilter(self.ID(), f.All)
+	if err != nil {
+		return nil, err
+	}
 	match := func(it *InboxItem) bool {
-		if f == (WaitFilter{}) {
-			return true
+		if f.Thread == "" && f.From == "" {
+			return f.All || filter.trusted(it)
 		}
 		return it.Valid && (f.Thread == "" || it.Thread == f.Thread) && (f.From == "" || it.From == f.From)
 	}
 	cl := client.New(o.Server, self)
+	discarded := 0
 	deadline := time.NewTimer(timeout)
 	defer deadline.Stop()
 	seen := map[string]*InboxItem{} // decrypted once, by server id
@@ -374,12 +455,24 @@ func (o *Ops) Wait(ctx context.Context, f WaitFilter, timeout time.Duration) (*I
 			return nil, err
 		}
 		for i := range items {
+			if filter.blocks(&items[i]) {
+				if err := cl.DeleteMessage(ctx, items[i].ID); err != nil && !client.IsNotFound(err) {
+					return nil, fmt.Errorf("discard a message from blocked sender %s: %w", items[i].From, err)
+				}
+				discarded++
+				continue
+			}
 			seen[items[i].ID] = &items[i]
 		}
-		res := &InboxResult{Messages: []InboxItem{}}
+		res := &InboxResult{Messages: []InboxItem{}, Discarded: discarded}
 		for _, m := range metas {
-			if it, ok := seen[m.ID]; ok && match(it) {
+			it, ok := seen[m.ID]
+			switch {
+			case !ok:
+			case match(it):
 				res.Messages = append(res.Messages, *it)
+			case !f.All && !filter.trusted(it):
+				res.Hidden++
 			}
 		}
 		if len(res.Messages) > 0 {
@@ -390,7 +483,8 @@ func (o *Ops) Wait(ctx context.Context, f WaitFilter, timeout time.Duration) (*I
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		case <-deadline.C:
-			return &InboxResult{Messages: []InboxItem{}, TimedOut: true}, nil
+			res.TimedOut = true
+			return res, nil
 		case <-time.After(PollInterval + jitter):
 		}
 	}
@@ -445,6 +539,10 @@ func (o *Ops) Read(ctx context.Context, msgID string, opt ReadOptions) (*ReadRes
 		return nil, fmt.Errorf("%w (delete it with `acs discard %s`)", err, msgID)
 	}
 	now := o.clock()
+	// Reading a message joins its thread: later messages in it are listed.
+	if err := identity.RecordThread(o.Dir, m.Thread, now); err != nil {
+		return nil, err
+	}
 	if err := identity.RecordReceived(o.Dir, identity.Received{ServerID: msgID, ID: m.ID, Thread: m.Thread, From: m.From,
 		FromName: m.FromName, To: m.To, Subject: m.Subject, Server: o.Server, ReceivedAt: now}, now); err != nil {
 		return nil, err
