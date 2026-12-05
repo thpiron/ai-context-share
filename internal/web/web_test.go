@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 
@@ -59,7 +60,7 @@ func TestIndex(t *testing.T) {
 	if w.Code != 200 || !strings.HasPrefix(w.Header().Get("Content-Type"), "text/html") {
 		t.Fatalf("index: %d %s", w.Code, w.Header())
 	}
-	for _, want := range []string{"export ACS_SERVER=https://acs.example.com", "&#39;&lt;bob&#39;s contact card&gt;&#39;", "com.apple.quarantine"} {
+	for _, want := range []string{"acs server https://acs.example.com", "acs doctor", `id="choose"`, `href="#desktop"`, `href="#agents"`, "&#39;&lt;bob&#39;s contact card&gt;&#39;", "com.apple.quarantine"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("index missing %q", want)
 		}
@@ -331,5 +332,37 @@ func TestBrowserDecryptor(t *testing.T) {
 	}
 	if w := get(r, "/wasm/wasm_exec.js"); w.Code != 200 || !strings.Contains(w.Body.String(), "globalThis.Go") {
 		t.Error("wasm_exec.js")
+	}
+}
+
+func TestNewSharePage(t *testing.T) {
+	r, h := newRouter(t, Config{MaxBlob: 1 << 20, MaxTTL: 24 * time.Hour})
+	w := get(r, "/new")
+	body := w.Body.String()
+	if w.Code != 200 || w.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("new page: %d %v", w.Code, w.Header())
+	}
+	if h.wasm == nil {
+		if !strings.Contains(body, "Not available on this server") || strings.Contains(body, "/static/new.js") || strings.Contains(get(r, "/").Body.String(), `href="/new"`) && strings.Contains(get(r, "/").Body.String(), "no install") {
+			t.Error("new page offered without the encryptor")
+		}
+		t.Skip("encryptor not built: run make wasm")
+	}
+	for _, want := range []string{`id="new-share"`, `data-max-bytes="1047552"`, "Up to 1023 KB", `<option value="3600">1 hour</option>`, `value="86400" selected`, "/static/new.js", "/wasm/wasm_exec.js"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("new page missing %q", want)
+		}
+	}
+	if strings.Contains(body, "7 days") {
+		t.Error("TTL above the server's maximum offered")
+	}
+	if csp := w.Header().Get("Content-Security-Policy"); !strings.Contains(csp, "'wasm-unsafe-eval'") || !strings.Contains(csp, "form-action 'none'") {
+		t.Errorf("new page CSP: %q", csp)
+	}
+	if w := get(r, "/static/new.js"); w.Code != 200 {
+		t.Errorf("new.js: %d", w.Code)
+	}
+	if !strings.Contains(get(r, "/").Body.String(), `href="/new"`) {
+		t.Error("index doesn't link to /new")
 	}
 }

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"golang.org/x/term"
 
 	"github.com/thpiron/ai-context-share/internal/client"
 	"github.com/thpiron/ai-context-share/internal/mcpserver"
@@ -38,14 +39,10 @@ func main() {
 		SilenceUsage:  true,
 		SilenceErrors: true,
 	}
-	def := os.Getenv("ACS_SERVER")
-	if def == "" {
-		def = "http://localhost:8080"
-	}
-	root.PersistentFlags().StringVar(&flagServer, "server", def, "server URL (ACS_SERVER)")
+	root.PersistentFlags().StringVar(&flagServer, "server", "", "server URL for this command (default: $ACS_SERVER, else the one saved by `acs server`)")
 	root.PersistentFlags().BoolVar(&flagJSON, "json", false, "machine-readable JSON output")
 	root.AddCommand(shareCmd(), fetchCmd(), deleteCmd(),
-		initCmd(), registerCmd(), unregisterCmd(), setupCmd(), whoamiCmd(), identityCmd(),
+		serverCmd(), doctorCmd(), initCmd(), registerCmd(), unregisterCmd(), setupCmd(), whoamiCmd(), identityCmd(),
 		contactsCmd(), sendCmd(), replyCmd(), inboxCmd(), readCmd(), discardCmd(), retractCmd(),
 		mcpCmd(), versionCmd())
 	if err := root.Execute(); err != nil {
@@ -109,7 +106,11 @@ func output(r *ops.Received, out string, force bool, result any, header func()) 
 	}
 	emit(result, func() {
 		header()
-		_, _ = os.Stdout.Write(r.Data)
+		if term.IsTerminal(int(os.Stdout.Fd())) {
+			fmt.Print(ops.ForTerminal(r.Data)) // never let received text drive the terminal
+		} else {
+			_, _ = os.Stdout.Write(r.Data)
+		}
 		if r.IsText && len(r.Data) > 0 && r.Data[len(r.Data)-1] != '\n' {
 			fmt.Println()
 		}
@@ -246,20 +247,25 @@ func versionCmd() *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
-			client.Warn = func(string) {} // reported below instead
-			server, err := client.New(flagServer, nil).ServerVersion(ctx)
+			o, err := ops.New(flagServer)
 			if err != nil {
-				return fmt.Errorf("acs %s; cannot reach %s: %w", version.Version, flagServer, err)
+				return err
+			}
+			url := o.Server
+			client.Warn = func(string) {} // reported below instead
+			server, err := client.New(url, nil).ServerVersion(ctx)
+			if err != nil {
+				return fmt.Errorf("acs %s; cannot reach the server: %w", version.Version, err)
 			}
 			compat := map[version.Compat]string{version.Unknown: "unknown", version.Compatible: "yes",
 				version.ClientOlder: "no", version.ServerOlder: "no"}[version.Check(version.Version, server)]
 			warning := client.VersionWarning(version.Version, server)
-			emit(map[string]string{"client": version.Version, "server": server, "server_url": flagServer,
+			emit(map[string]string{"client": version.Version, "server": server, "server_url": url,
 				"compatible": compat, "warning": warning}, func() {
 				if server == "" {
 					server = "unknown"
 				}
-				fmt.Printf("acs     %s\nserver  %s (%s)\n", version.Version, server, flagServer)
+				fmt.Printf("acs     %s\nserver  %s (%s)\n", version.Version, server, url)
 				if warning != "" {
 					fmt.Println("\nwarning:", warning)
 				} else if compat == "unknown" {
@@ -267,6 +273,86 @@ func versionCmd() *cobra.Command {
 				}
 			})
 			return nil
+		},
+	}
+}
+
+func serverCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "server [url]",
+		Short: "Show the server acs uses, or save a new one",
+		Long: "Without an argument, prints the server and where it comes from. With a URL, saves it\n" +
+			"in acs's settings for every later command, after checking that it answers.\n" +
+			"$ACS_SERVER and --server, when set, still take precedence.",
+		Args: cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return run(func(ctx context.Context, o *ops.Ops) error {
+				if len(args) == 0 {
+					if o.Server == "" {
+						return client.ErrNoServer
+					}
+					emit(map[string]string{"server": o.Server, "source": o.ServerSource}, func() {
+						fmt.Printf("%s (from %s)\n", o.Server, ops.SourceText(o.ServerSource))
+					})
+					return nil
+				}
+				s, err := o.SetServer(args[0])
+				if err != nil {
+					return err
+				}
+				_, reachErr := client.New(s, nil).ServerVersion(ctx)
+				out := map[string]any{"server": s, "saved": true, "reachable": reachErr == nil}
+				if o.ServerSource == "ACS_SERVER" || o.ServerSource == "flag" {
+					out["overridden_by"] = o.ServerSource
+				}
+				emit(out, func() {
+					fmt.Println("saved server", s)
+					if reachErr != nil {
+						fmt.Fprintln(os.Stderr, "warning: it doesn't answer right now:", reachErr)
+					}
+					if o.ServerSource == "ACS_SERVER" {
+						fmt.Fprintln(os.Stderr, "note: ACS_SERVER is set to", o.Server, "and still takes precedence")
+					}
+				})
+				return nil
+			})
+		},
+	}
+}
+
+func doctorCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "doctor",
+		Short: "Check that acs is ready to use, and explain how to fix what isn't",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return run(func(ctx context.Context, o *ops.Ops) error {
+				r := o.Doctor(ctx, true)
+				emit(r, func() {
+					mark := map[string]string{ops.CheckOK: "ok  ", ops.CheckWarn: "warn", ops.CheckFail: "FAIL", ops.CheckInfo: "info"}
+					for _, c := range r.Checks {
+						fmt.Printf("[%s] %s\n", mark[c.Status], c.Detail)
+						if c.Fix != "" {
+							fmt.Printf("       → %s\n", c.Fix)
+						}
+					}
+					switch {
+					case !r.OK:
+						fmt.Println("\nacs isn't ready yet: fix the FAIL lines above.")
+					case r.CanUseInbox:
+						fmt.Println("\nReady: you can share links and send messages.")
+						if r.Card != "" {
+							fmt.Println("Your contact card, to give to others:", r.Card)
+						}
+					default:
+						fmt.Println("\nReady to share links.")
+					}
+				})
+				if !r.OK {
+					return exitCode(1)
+				}
+				return nil
+			})
 		},
 	}
 }

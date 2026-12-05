@@ -156,12 +156,15 @@ type Sender struct {
 	FromAlias        string `json:"from_alias"` // set only if the sender is a contact
 	FromKnownContact bool   `json:"from_known_contact"`
 	FromName         string `json:"from_name,omitempty"` // self-declared, unverified
+	FromSelf         bool   `json:"from_self,omitempty"` // sent by this agent itself
 }
 
 // Label is how to show a sender: a contact's alias wins, and a self-declared
 // name is never shown as if it were verified.
 func (s Sender) Label() string {
 	switch {
+	case s.FromSelf:
+		return "you (" + s.From + ")"
 	case s.FromAlias != "":
 		return s.FromAlias + " (" + s.From + ")"
 	case s.FromName != "":
@@ -170,9 +173,9 @@ func (s Sender) Label() string {
 	return s.From + " (not a contact)"
 }
 
-func sender(m *envelope.Message, cs identity.Contacts) Sender {
+func sender(m *envelope.Message, cs identity.Contacts, self string) Sender {
 	alias := cs.AliasOf(m.From)
-	return Sender{From: m.From, FromAlias: alias, FromKnownContact: alias != "", FromName: m.FromName}
+	return Sender{From: m.From, FromAlias: alias, FromKnownContact: alias != "", FromName: m.FromName, FromSelf: m.From == self}
 }
 
 // InboxItem is a waiting message, decrypted to show what it is. Invalid
@@ -195,6 +198,40 @@ type InboxItem struct {
 	Subject     string   `json:"subject,omitempty"`
 	ContentType string   `json:"content_type,omitempty"`
 	Filename    string   `json:"filename,omitempty"`
+	IsText      bool     `json:"is_text"`
+	// Withheld is set by Redacted: the sender's own text isn't shown.
+	Withheld bool `json:"withheld,omitempty"`
+}
+
+// WithheldNote explains Withheld to agents.
+const WithheldNote = "This sender isn't a contact, so the text it wrote (subject, name, file name, exact type) is withheld from this list. Read the message only if the user asks to."
+
+// Redacted returns the item as an agent should first see it. For a sender
+// who is neither a contact nor this agent, anyone can write anything, so the
+// text the sender wrote (subject, name, file name, the exact content type)
+// stays out of the list until someone chooses to read the message. A list of
+// the inbox then can't carry a prompt injection from a stranger.
+func (it InboxItem) Redacted() InboxItem {
+	if !it.Valid || it.FromAlias != "" || it.FromSelf {
+		return it
+	}
+	it.Subject, it.FromName, it.Filename = "", "", ""
+	it.ContentType = "application/octet-stream"
+	if it.IsText {
+		it.ContentType = "text/plain"
+	}
+	it.Withheld = true
+	return it
+}
+
+// Redacted applies InboxItem.Redacted to every message.
+func (r *InboxResult) Redacted() *InboxResult {
+	out := *r
+	out.Messages = make([]InboxItem, len(r.Messages))
+	for i, m := range r.Messages {
+		out.Messages[i] = m.Redacted()
+	}
+	return &out
 }
 
 type InboxResult struct {
@@ -224,8 +261,9 @@ func (o *Ops) peek(ctx context.Context, cl *client.Client, self *identity.Identi
 	}
 	item.Valid = true
 	item.MessageID, item.Thread, item.InReplyTo = m.ID, m.Thread, m.InReplyTo
-	item.Sender, item.To, item.SentAt = sender(m, cs), m.To, m.Created
+	item.Sender, item.To, item.SentAt = sender(m, cs, self.ID()), m.To, m.Created
 	item.Subject, item.ContentType, item.Filename = m.Subject, m.ContentType, m.Filename
+	item.IsText = envelope.IsTextType(m.ContentType)
 	return item, nil
 }
 
@@ -420,7 +458,7 @@ func (o *Ops) Read(ctx context.Context, msgID string, opt ReadOptions) (*ReadRes
 	}
 	return &ReadResult{
 		ID: msgID, MessageID: m.ID, Thread: m.Thread, InReplyTo: m.InReplyTo,
-		Sender: sender(m, cs), SignatureVerified: true, To: m.To, SentAt: time.Unix(m.Created, 0).UTC(),
+		Sender: sender(m, cs, self.ID()), SignatureVerified: true, To: m.To, SentAt: time.Unix(m.Created, 0).UTC(),
 		Subject: m.Subject, Received: received(m.Payload()), Deleted: deleted,
 	}, nil
 }

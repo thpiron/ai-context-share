@@ -207,7 +207,8 @@ func main() {
 	m.WatchStore(st, 5*time.Second)
 	cfg := server.Config{MaxBlob: maxBlob, DefaultTTL: min(def.DefaultTTL, maxTTL), MaxTTL: maxTTL, MaxInbox: maxInbox, AgentMaxIdle: agentMaxIdle,
 		RateWrite: rateWrite, RateRead: rateRead, TrustedProxies: proxies}
-	ui, err := web.New(web.Config{PublicURL: *publicURL, DistDir: *distDir, OnDownload: func(f string) { m.Downloads.WithLabelValues(f).Inc() }})
+	ui, err := web.New(web.Config{PublicURL: *publicURL, DistDir: *distDir, OnDownload: func(f string) { m.Downloads.WithLabelValues(f).Inc() },
+		MaxBlob: cfg.MaxBlob, MaxTTL: cfg.MaxTTL})
 	if err != nil {
 		log.Error("web ui", "err", err)
 		os.Exit(1)

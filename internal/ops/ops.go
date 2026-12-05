@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"os"
 	"sort"
 	"strings"
 	"time"
@@ -20,18 +21,59 @@ import (
 
 // Ops carries the server URL and the local identity directory.
 type Ops struct {
-	Server string
-	Dir    string
-	now    func() time.Time
+	Server       string
+	ServerSource string // flag, ACS_SERVER, config, or "" when no server is set
+	Dir          string
+	now          func() time.Time
 }
 
-// New uses identity.Dir() ($ACS_HOME or <config dir>/acs).
+// New uses identity.Dir() ($ACS_HOME or <config dir>/acs). The server is, in
+// order: server (the --server flag), $ACS_SERVER, or the one saved in
+// config.json. It may stay empty: operations that need it then fail with
+// client.ErrNoServer, which says how to set one.
 func New(server string) (*Ops, error) {
 	dir, err := identity.Dir()
 	if err != nil {
 		return nil, err
 	}
-	return &Ops{Server: server, Dir: dir, now: time.Now}, nil
+	o := &Ops{Dir: dir, now: time.Now}
+	switch {
+	case server != "":
+		o.Server, o.ServerSource = server, "flag"
+	case os.Getenv("ACS_SERVER") != "":
+		o.Server, o.ServerSource = os.Getenv("ACS_SERVER"), "ACS_SERVER"
+	default:
+		c, err := identity.LoadConfig(dir)
+		if err != nil {
+			return nil, err
+		}
+		if c.Server != "" {
+			o.Server, o.ServerSource = c.Server, "config"
+		}
+	}
+	o.Server = strings.TrimRight(o.Server, "/")
+	return o, nil
+}
+
+// SetServer saves the server in config.json, for every later command. It
+// doesn't change $ACS_SERVER, which still wins if set.
+func (o *Ops) SetServer(server string) (string, error) {
+	s, err := identity.NormalizeServer(server)
+	if err != nil {
+		return "", err
+	}
+	c, err := identity.LoadConfig(o.Dir)
+	if err != nil {
+		return "", err
+	}
+	c.Server = s
+	if err := identity.SaveConfig(o.Dir, c); err != nil {
+		return "", err
+	}
+	if o.ServerSource != "flag" && o.ServerSource != "ACS_SERVER" {
+		o.Server, o.ServerSource = s, "config"
+	}
+	return s, nil
 }
 
 func (o *Ops) identity() (*identity.Identity, error) { return identity.Load(o.Dir) }
@@ -116,7 +158,7 @@ func (o *Ops) DeleteShare(ctx context.Context, linkOrID, token string) (string, 
 type IdentityInfo struct {
 	AgentID      string `json:"agent_id"`
 	Name         string `json:"name,omitempty"`
-	Card         string `json:"card"`
+	Card         string `json:"card,omitempty"`
 	AgeRecipient string `json:"age_recipient"`
 	Dir          string `json:"dir"`
 	Server       string `json:"server,omitempty"`
@@ -125,8 +167,11 @@ type IdentityInfo struct {
 }
 
 func (o *Ops) info(id *identity.Identity) *IdentityInfo {
-	return &IdentityInfo{AgentID: id.ID(), Name: id.Name, Card: identity.FormatCard(o.Server, id.ID(), id.Name),
-		AgeRecipient: id.AgeRecipient(), Dir: o.Dir}
+	card := ""
+	if o.Server != "" {
+		card = identity.FormatCard(o.Server, id.ID(), id.Name)
+	}
+	return &IdentityInfo{AgentID: id.ID(), Name: id.Name, Card: card, AgeRecipient: id.AgeRecipient(), Dir: o.Dir}
 }
 
 // Init creates an identity, with an optional name.
@@ -167,6 +212,9 @@ func (o *Ops) Register(ctx context.Context) (*IdentityInfo, error) {
 // Setup creates an identity if there is none, sets its name if name isn't
 // empty, then registers it. Safe to call repeatedly.
 func (o *Ops) Setup(ctx context.Context, name string) (*IdentityInfo, error) {
+	if o.Server == "" {
+		return nil, client.ErrNoServer
+	}
 	created := false
 	if _, err := o.identity(); errors.Is(err, identity.ErrNoIdentity) {
 		if _, err := o.Init(name); err != nil {
@@ -185,6 +233,14 @@ func (o *Ops) Setup(ctx context.Context, name string) (*IdentityInfo, error) {
 		return nil, err
 	}
 	info.Created = created
+	// A server given with --server for the first setup is the one to keep.
+	if o.ServerSource == "flag" {
+		if c, err := identity.LoadConfig(o.Dir); err == nil && c.Server == "" {
+			if _, err := o.SetServer(o.Server); err != nil {
+				return nil, err
+			}
+		}
+	}
 	return info, nil
 }
 

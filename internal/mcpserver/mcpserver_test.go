@@ -205,11 +205,14 @@ func TestReplyAndWait(t *testing.T) {
 		t.Fatalf("wait: %v", got)
 	}
 	reply := msgs[0].(map[string]any)
-	if reply["subject"] != "Re: PR 42" || reply["in_reply_to"] != sent["id"] || reply["from"] != b["agent_id"] || reply["from_alias"] != nil {
+	// Bob isn't one of alice's contacts: what he wrote is withheld until read.
+	if reply["subject"] != nil || reply["withheld"] != true || got["withheld"] == nil || reply["in_reply_to"] != sent["id"] || reply["from"] != b["agent_id"] || reply["from_alias"] != nil {
 		t.Fatalf("reply as seen by alice: %v", reply)
 	}
+	if m, ok := call(t, alice, "read_message", map[string]any{"message_id": reply["id"]}); !ok || m["subject"] != "Re: PR 42" {
+		t.Fatalf("read reply: %v", m)
+	}
 	// Nothing else arrives in that thread: the wait times out.
-	call(t, alice, "read_message", map[string]any{"message_id": reply["id"]})
 	if w, _ := call(t, alice, "wait_for_messages", map[string]any{"thread": sent["thread"], "timeout_seconds": 1}); w["timed_out"] != true {
 		t.Fatalf("wait without messages: %v", w)
 	}

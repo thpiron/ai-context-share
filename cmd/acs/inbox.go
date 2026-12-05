@@ -188,7 +188,8 @@ func inboxCmd() *cobra.Command {
 				if err != nil {
 					return err
 				}
-				emit(res, func() { printInbox(res) })
+				// Agents read --json: strangers' own text stays out of it until read.
+				emit(res.Redacted(), func() { printInbox(res) })
 				if res.TimedOut {
 					return exitCode(2)
 				}

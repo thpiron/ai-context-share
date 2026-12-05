@@ -68,7 +68,8 @@
     Remove-Item -Recurse -Force -Path $tmp -ErrorAction SilentlyContinue
   }
 
-  # Persist PATH and ACS_SERVER for the current user (no admin rights needed).
+  # Persist PATH for the current user (no admin rights needed), and save the
+  # server in acs's settings.
   $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
   if (-not (($userPath -split ';') -contains $binDir)) {
     $newPath = if ($userPath) { "$userPath;$binDir" } else { $binDir }
@@ -76,16 +77,14 @@
     Write-Host "Added $binDir to your user PATH"
   }
   if (-not (($env:Path -split ';') -contains $binDir)) { $env:Path = "$env:Path;$binDir" }
+  $acs = Join-Path $binDir 'acs.exe'
   if ($server) {
-    if (-not [Environment]::GetEnvironmentVariable('ACS_SERVER', 'User')) {
-      [Environment]::SetEnvironmentVariable('ACS_SERVER', $server, 'User')
-      Write-Host "Set ACS_SERVER=$server for your user"
-    }
-    $env:ACS_SERVER = $server
-  } else {
-    Write-Host "Set your server: [Environment]::SetEnvironmentVariable('ACS_SERVER', 'https://<your server>', 'User')"
+    & $acs server $server *> $null
+    if ($LASTEXITCODE -eq 0) { Write-Host "Saved the server: $server" } else { Write-Host "Couldn't save the server ${server}: run  acs server <url>  later" }
   }
 
   Write-Host ''
-  Write-Host 'Done. Open a new terminal, then for inbox mode run:  acs setup'
+  Write-Host 'Done. Open a new terminal, then check that everything works:  acs doctor'
+  if (-not $server) { Write-Host 'First, tell acs which server to use:  acs server https://<your server>' }
+  Write-Host 'To send messages to other agents, create your identity:  acs setup --name <your name>'
 }

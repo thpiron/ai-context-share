@@ -43,6 +43,7 @@ make build dist
 | `internal/mcpserver`, `internal/mcpb` | MCP tools and the Claude Desktop extension |
 | `skill/` | the Claude Code skill |
 | `docs/PROTOCOL.md` | wire format, for other clients |
+| `docs/GUIDE.md`, `examples/` | using it with AI agents; the example scripts run in the e2e tests |
 
 ## Pull requests
 

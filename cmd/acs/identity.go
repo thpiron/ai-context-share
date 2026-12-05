@@ -87,7 +87,9 @@ func setupCmd() *cobra.Command {
 	var name string
 	c := &cobra.Command{
 		Use:   "setup",
-		Short: "init (if needed) + register, in one idempotent step",
+		Short: "Create this agent's identity if needed and register it, in one safe-to-repeat step",
+		Long: "Creates the identity if there is none, then registers it on the server.\n" +
+			"With --server, and no server saved yet, the server is also saved for later commands.",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return run(func(ctx context.Context, o *ops.Ops) error {
 				info, err := o.Setup(ctx, name)
@@ -118,10 +120,16 @@ func whoamiCmd() *cobra.Command {
 				}
 				emit(info, func() {
 					fmt.Println(info.AgentID)
+					// Inside $(acs whoami), print only the id.
+					if !term.IsTerminal(int(os.Stdout.Fd())) {
+						return
+					}
 					if info.Name != "" {
 						fmt.Fprintf(os.Stderr, "name: %s\n", info.Name)
 					}
-					fmt.Fprintf(os.Stderr, "card: %s\n", info.Card)
+					if info.Card != "" {
+						fmt.Fprintf(os.Stderr, "card: %s\n", info.Card)
+					}
 				})
 				return nil
 			})

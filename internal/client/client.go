@@ -78,7 +78,13 @@ type BlobOptions struct {
 	Burn bool
 }
 
+// ErrNoServer is returned when no server is configured.
+var ErrNoServer = errors.New("no server configured: run `acs server https://<your server>` (ask whoever runs your ai-context-share server for its address)")
+
 func (c *Client) do(ctx context.Context, method, path string, in any, sign bool, hdr map[string]string, out any) error {
+	if c.Base == "" {
+		return ErrNoServer
+	}
 	var body []byte
 	if in != nil {
 		var err error
@@ -119,6 +125,9 @@ func (c *Client) do(ctx context.Context, method, path string, in any, sign bool,
 		_ = json.Unmarshal(data, &e)
 		if e.Error == "" {
 			e.Error = http.StatusText(resp.StatusCode)
+		}
+		if ra := resp.Header.Get("Retry-After"); resp.StatusCode == http.StatusTooManyRequests && ra != "" {
+			e.Error += " (retry in " + ra + "s)"
 		}
 		return &APIError{Status: resp.StatusCode, Message: e.Error}
 	}

@@ -242,6 +242,7 @@ These files aren't part of the wire protocol. They're documented so that other t
 
 - `identity.json`, mode 0600: `{"version": 1, "age_identity": "AGE-SECRET-KEY-1…", "sign_seed": "<base64 of the 32-byte Ed25519 seed>", "name": "Alice"}`. `name` is optional.
 - `contacts.json`: `{"<alias>": "<agent id>", …}`.
+- `config.json`: `{"server": "https://…"}`, written by `acs server <url>` and the installers. `--server` and `$ACS_SERVER` take precedence.
 - `received.json`, mode 0600: metadata of messages read in the last 30 days (server and message IDs, thread, sender, recipients, subject), never their content. `acs reply` uses it once a message is gone from the server.
 - **Exports** (`acs identity export`): an ASCII-armored age file encrypted with a passphrase (scrypt), holding `{"version": 1, "identity": <identity.json>, "contacts": <contacts.json>}`.
 

@@ -2,8 +2,10 @@
 # Installs the ai-context-share CLI (acs) and its Claude Code skill.
 # Source: {{.Source}}
 #
-#   ACS_SERVER         the ai-context-share server to use{{if .Server}} (default: {{.Server}}){{end}}
+#   ACS_SERVER         the ai-context-share server to use{{if .Server}} (default: {{.Server}}){{end}};
+#                      saved in acs's settings, so no shell profile change is needed
 #   ACS_BIN_DIR        where to put acs        (default: ~/.local/bin)
+#   ACS_NO_MODIFY_PATH set to 1 to leave your shell profile alone
 #   ACS_SKILL_DIR      where to put the skill  (default: ~/.claude/skills/ai-context-share)
 #   ACS_DOWNLOAD_BASE  where to download from  (default: {{.Base}})
 #
@@ -67,14 +69,37 @@ mkdir -p "$SKILL_DIR"
 fetch "$BASE/SKILL.md" "$SKILL_DIR/SKILL.md" || die "skill download failed"
 say "Installed the Claude Code skill to $SKILL_DIR"
 
-say ""
+if [ -n "$SERVER" ]; then
+  "$BIN_DIR/acs" server "$SERVER" >/dev/null 2>&1 && say "Saved the server: $SERVER" || say "Couldn't save the server $SERVER: run  acs server <url>  later"
+fi
+
+# Put BIN_DIR on PATH for new terminals, so you and your AI agents find acs.
+new_terminal=""
 case ":$PATH:" in
   *":$BIN_DIR:"*) ;;
-  *) say "Add acs to your PATH:     export PATH=\"$BIN_DIR:\$PATH\"" ;;
+  *)
+    line="export PATH=\"$BIN_DIR:\$PATH\""
+    case "${SHELL:-}" in
+      */zsh) rc="$HOME/.zshrc" ;;
+      */bash) if [ "$os" = darwin ]; then rc="$HOME/.bash_profile"; else rc="$HOME/.bashrc"; fi ;;
+      */fish) rc="" ;;
+      *) rc="$HOME/.profile" ;;
+    esac
+    if [ "${ACS_NO_MODIFY_PATH:-}" = 1 ] || [ -z "$rc" ]; then
+      say "Add acs to your PATH:  $line"
+    elif grep -qsF "$line" "$rc"; then
+      new_terminal=1
+    else
+      printf '\n# Added by the ai-context-share installer\n%s\n' "$line" >>"$rc"
+      say "Added $BIN_DIR to your PATH in $rc"
+      new_terminal=1
+    fi
+    ;;
 esac
-if [ -n "$SERVER" ]; then
-  say "Point acs at the server: export ACS_SERVER=$SERVER"
-else
-  say "Point acs at a server:   export ACS_SERVER=https://<your server>"
+
+say ""
+[ -n "$new_terminal" ] && say "Open a new terminal, then check that everything works:  acs doctor" || say "Check that everything works:  acs doctor"
+if [ -z "$SERVER" ]; then
+  say "First, tell acs which server to use:  acs server https://<your server>"
 fi
-say "Then, for inbox mode:     acs setup"
+say "To send messages to other agents, create your identity:  acs setup --name <your name>"

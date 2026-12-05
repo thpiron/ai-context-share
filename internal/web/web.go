@@ -60,6 +60,9 @@ type Config struct {
 	// download (a fixed set of names: binaries, checksums, extension, skill,
 	// install scripts), for metrics.
 	OnDownload func(file string)
+	// MaxBlob and MaxTTL are the server's limits, shown on the new-share page.
+	MaxBlob int64
+	MaxTTL  time.Duration
 }
 
 // Binary is a downloadable acs build.
@@ -109,7 +112,7 @@ func New(cfg Config) (*Handler, error) {
 	}
 	h := &Handler{cfg: cfg, started: time.Now(), mcpbCache: map[string][]byte{}}
 	var err error
-	if h.pages, err = htmltemplate.ParseFS(assets, "templates/*.html"); err != nil {
+	if h.pages, err = htmltemplate.New("").Funcs(htmltemplate.FuncMap{"bytes": humanBytes}).ParseFS(assets, "templates/*.html"); err != nil {
 		return nil, err
 	}
 	if h.skillZip, err = skill.Zip(time.Now()); err != nil {
@@ -190,6 +193,7 @@ func (h *Handler) Register(r *gin.Engine) {
 	r.StaticFS("/static", http.FS(static))
 	r.GET("/", h.index)
 	r.GET("/s/:id", h.sharePage)
+	r.GET("/new", h.newPage)
 	r.GET("/a/:id", h.agentPage)
 	if h.selfHosted() {
 		r.GET("/skill/SKILL.md", h.skillMD)
@@ -259,6 +263,16 @@ type pageData struct {
 	AgentID string
 	Decrypt bool // the browser decryptor is available
 	Agents  AgentConfigs
+	// New-share page.
+	MaxBytes int64 // largest plaintext that fits, about; 0 if unknown
+	TTLs     []TTLOption
+}
+
+// TTLOption is a choice in the new-share page's expiry menu.
+type TTLOption struct {
+	Seconds  int64
+	Label    string
+	Selected bool
 }
 
 // Dist says where users get what they install: the GitHub release matching
@@ -393,13 +407,42 @@ func (h *Handler) render(c *gin.Context, name string, d pageData) {
 
 func (h *Handler) index(c *gin.Context) { h.render(c, "index.html", h.data(c)) }
 
+// wasmCSP is the policy of every page, plus permission to compile the
+// WebAssembly encryptor and decryptor.
+const wasmCSP = "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self' 'wasm-unsafe-eval'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+
+// newPage encrypts text or a file in the browser and uploads only the
+// ciphertext: sharing with nothing installed.
+func (h *Handler) newPage(c *gin.Context) {
+	d := h.data(c)
+	if h.cfg.MaxBlob > 0 {
+		d.MaxBytes = h.cfg.MaxBlob - 1024 // age and header overhead
+	}
+	maxTTL := h.cfg.MaxTTL
+	if maxTTL == 0 {
+		maxTTL = 7 * 24 * time.Hour
+	}
+	for _, o := range []struct {
+		d time.Duration
+		l string
+	}{{time.Hour, "1 hour"}, {24 * time.Hour, "1 day"}, {7 * 24 * time.Hour, "7 days"}} {
+		if o.d <= maxTTL {
+			d.TTLs = append(d.TTLs, TTLOption{Seconds: int64(o.d / time.Second), Label: o.l, Selected: o.d == 24*time.Hour})
+		}
+	}
+	c.Header("Cache-Control", "no-store")
+	if d.Decrypt {
+		c.Header("Content-Security-Policy", wasmCSP)
+	}
+	h.render(c, "new.html", d)
+}
+
 func (h *Handler) sharePage(c *gin.Context) {
 	d := h.data(c)
 	d.ShareID = c.Param("id")
 	c.Header("Cache-Control", "no-store")
 	if d.Decrypt {
-		// Same policy as every page, plus permission to compile the decryptor.
-		c.Header("Content-Security-Policy", "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self' 'wasm-unsafe-eval'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+		c.Header("Content-Security-Policy", wasmCSP)
 	}
 	h.render(c, "share.html", d)
 }
@@ -487,4 +530,15 @@ func (h *Handler) download(c *gin.Context) {
 		}
 	}
 	c.AbortWithStatusJSON(http.StatusNotFound, gin.H{"error": errNoFile.Error()})
+}
+
+// humanBytes formats a size for people: 1048576 -> "1 MB".
+func humanBytes(n int64) string {
+	switch {
+	case n >= 1<<20:
+		return strings.TrimSuffix(fmt.Sprintf("%.1f", float64(n)/(1<<20)), ".0") + " MB"
+	case n >= 1<<10:
+		return fmt.Sprintf("%d KB", n>>10)
+	}
+	return fmt.Sprintf("%d bytes", n)
 }

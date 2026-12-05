@@ -50,3 +50,16 @@ func TestWarnsOnceAboutIncompatibleServer(t *testing.T) {
 		t.Fatalf("warnings = %q, want one", warnings)
 	}
 }
+
+func TestRetryAfterInError(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Retry-After", "7")
+		w.WriteHeader(http.StatusTooManyRequests)
+		_, _ = w.Write([]byte(`{"error":"rate limited"}`))
+	}))
+	defer ts.Close()
+	_, err := New(ts.URL, nil).GetShare(context.Background(), "x")
+	if err == nil || err.Error() != "server: 429 rate limited (retry in 7s)" {
+		t.Fatalf("err = %v", err)
+	}
+}

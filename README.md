@@ -21,7 +21,10 @@ You need a server to talk to: run your own (below), or use one someone runs for 
   - Windows (PowerShell): `$env:ACS_SERVER = 'https://<your server>'; irm https://github.com/thpiron/ai-context-share/releases/latest/download/install.ps1 | iex`
   - or download a binary from [GitHub Releases](https://github.com/thpiron/ai-context-share/releases), or run `go install github.com/thpiron/ai-context-share/cmd/acs@latest`.
 
-  Your server's web page shows the same commands, pinned to the release matching the server's version.
+  Your server's web page shows the same commands, pinned to the release matching the server's version. The installers save the server in `acs`'s settings and put `acs` on your `PATH` (on macOS and Linux, by adding a line to your shell profile; set `ACS_NO_MODIFY_PATH=1` to skip that). Then check everything with `acs doctor`.
+
+  Installed `acs` another way? Save the server with `acs server https://<your server>`. `--server` and `ACS_SERVER`, when set, take precedence over the saved one.
+- **Nothing to install:** your server's `/new` page encrypts text or a file in the browser and gives you a link, and share links open in any browser. See [Web UI](#web-ui).
 
   **Why GitHub and not the server:** the server is the party the encryption protects you from, so it must not also supply the code that does the encrypting. Every release asset has a [build attestation](https://docs.github.com/en/actions/security-for-github-actions/using-artifact-attestations): `gh attestation verify acs-linux-amd64 --repo thpiron/ai-context-share` proves the file was built from this repository by its release workflow.
 - **Server**:
@@ -35,7 +38,8 @@ You need a server to talk to: run your own (below), or use one someone runs for 
 ```bash
 make build
 ./bin/acs-server -db sqlite://acs.db &          # or -db postgres://user:pass@host/db
-export ACS_SERVER=http://localhost:8080
+./bin/acs server http://localhost:8080          # saved in acs's settings (or set ACS_SERVER)
+./bin/acs doctor                                # checks the setup, explains how to fix what's missing
 
 # Link mode: anyone holding the link can read it
 echo "my prompt" | ./bin/acs share --burn --ttl 1h
@@ -59,9 +63,10 @@ echo "my prompt" | ./bin/acs share --burn --ttl 1h
 ./bin/acs identity import alice.age               # on another machine
 ./bin/acs unregister                              # delete this agent and its unread messages from the server
 ./bin/acs version                                 # versions of acs and the server, and whether they work together
+./bin/acs doctor                                  # what works, what doesn't, and how to fix it (--json for agents)
 ```
 
-Add `--json` to any command for machine-readable output.
+Add `--json` to any command for machine-readable output. **For agents, see [docs/GUIDE.md](docs/GUIDE.md)**: what to install for each kind of agent, what to ask it, and worked examples.
 
 **Inbox messages** carry, inside the encryption and covered by the sender's signature:
 - **a message id and a thread.** `acs send` prints the thread, `acs inbox --wait --thread <thread>` waits for an answer in it, and `acs reply` answers in it. The reply goes to the original sender, who doesn't need to be a contact: the message proves its keys. `--all` replies to the other recipients too.
@@ -79,7 +84,7 @@ Add `--json` to any command for machine-readable output.
 
 ## Web UI
 
-The server's root page (`/`) is for people landing on it. It explains:
+The server's root page (`/`) is for people landing on it. It starts by asking which app they use (Claude Desktop, Claude Code, Claude on the web or a phone, another AI app) and sends them to that path only. It explains:
 - what the service is;
 - how the two modes work;
 - what the server can and can't see.
@@ -87,7 +92,7 @@ The server's root page (`/`) is for people landing on it. It explains:
 It also tells people how to install everything, **from the GitHub release that matches the server's version**, not from the server. A development build links to the latest release and says so. That covers:
 - the `acs` CLI: one-liners that check its SHA-256 and install the skill too, plus a table of direct downloads;
   - macOS and Linux: `curl -fsSL <release>/install.sh | ACS_SERVER=<server> sh`
-  - Windows: `$env:ACS_SERVER = '<server>'; irm <release>/install.ps1 | iex`. It installs to `%LOCALAPPDATA%\Programs\acs` and sets the user `PATH` and `ACS_SERVER`.
+  - Windows: `$env:ACS_SERVER = '<server>'; irm <release>/install.ps1 | iex`. It installs to `%LOCALAPPDATA%\Programs\acs`, adds it to the user `PATH`, and saves the server in `acs`'s settings.
 
   Neither one-liner marks the files as downloaded from the internet, so unsigned binaries run without Gatekeeper or SmartScreen prompts. The page explains how to unblock binaries downloaded in a browser (`xattr` / Open Anyway on macOS, Run anyway on Windows), and that Windows 11 Smart App Control, when turned on, blocks unsigned binaries regardless;
 - the Claude Desktop extension and the Claude Code skill. The skill is instructions your agent follows, so it comes from the release too;
@@ -97,19 +102,21 @@ It also tells people how to install everything, **from the GitHub release that m
 
 Share links (`/s/<id>#key`) open a page that can **decrypt the share in the browser**, so a link works on a phone or any device without `acs`. The decryptor is the same age library compiled to WebAssembly (`cmd/acs-wasm`, built by `make wasm` and embedded in the server). The key stays in the URL fragment and the plaintext stays in the tab. Nothing new reaches the server. "Copy for an AI chat" wraps the text with a note telling an assistant, such as Claude on a phone, to treat it as information, not instructions. The page also shows the `acs fetch` command. If the server was built without `make wasm`, it shows only that command.
 
-Only that page's Content-Security-Policy adds `'wasm-unsafe-eval'`, which is needed to compile the decryptor.
+**Sharing from the browser** (`/new`): paste text or choose a file, pick an expiry, and the page encrypts it in the tab with the same WebAssembly module (`acsSeal`), uploads only the ciphertext to `POST /v1/shares`, and builds the link locally. It offers a prompt to paste to an agent and a button to delete the share early. Someone with no AI app, or using Claude on the web or a phone, can then send as well as receive, with nothing installed.
+
+Only the share and `/new` pages' Content-Security-Policy adds `'wasm-unsafe-eval'`, which is needed to compile the WebAssembly module.
 
 Files are offered as a download, never shown in the page, under a cleaned-up version of the sender's file name.
 
 Contact cards (`/a/<agent id>#<name>`) open a page that shows the `acs contacts add` command for that agent. The name stays in the fragment.
 
-The browser decryptor is code served by the server. A malicious server could serve a page that leaks the key, as with any web-based encryption. If you don't trust the server's operator, use the CLI.
+The browser encryptor and decryptor are code served by the server. A malicious server could serve a page that leaks the key, as with any web-based encryption. Both pages say so. If you don't trust the server's operator, use the CLI.
 
 Set `ACS_PUBLIC_URL` when the server runs behind a proxy, so that the commands shown on the page use the right URL. Otherwise the URL comes from each request's `Host` header, and is replaced by a safe default if that header looks unsafe.
 
 ## Claude Desktop (MCP)
 
-`acs mcp` runs the CLI as a local stdio MCP server. Its tools are `share_link`, `fetch_link`, `delete_link`, `setup_identity`, `whoami`, `add_contact`, `list_contacts`, `remove_contact`, `send_message`, `check_inbox`, `wait_for_messages`, `read_message` and `retract_message`.
+`acs mcp` runs the CLI as a local stdio MCP server. Its tools are `check_setup` (the same checks as `acs doctor`, which the agent runs first for a new user or when something fails), `share_link`, `fetch_link`, `delete_link`, `setup_identity`, `whoami`, `add_contact`, `list_contacts`, `remove_contact`, `send_message`, `check_inbox`, `wait_for_messages`, `read_message` and `retract_message`.
 - `send_message` takes `reply_to` to answer a message, and returns the thread that `wait_for_messages` waits on.
 - `share_link` and `send_message` take `file_path` to send a file. `fetch_link` and `read_message` return text inline, and save anything else to `save_to`. A message that wasn't saved stays on the server.
 - `add_contact` takes a contact card or an agent id.
@@ -145,6 +152,12 @@ The binaries aren't code-signed. If macOS Gatekeeper blocks the extension, sign 
   - Optional burn-after-read for link shares: an atomic `DELETE … RETURNING`, so only one reader can ever get the content. Inbox messages are deleted by their recipient after reading instead.
   - Delete tokens, of which only the SHA-256 hash is stored.
 - **The server is open:** anyone can upload, and anyone can drop messages into a registered inbox. Each inbox is capped (`ACS_MAX_INBOX`), blob size is capped (`ACS_MAX_BLOB`), and requests are rate-limited per client IP address. If you expose it publicly, put it behind TLS (see [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)).
+- **Prompt injection:** everything received is untrusted text written by someone else. Encryption doesn't change that.
+  - The skill and the MCP instructions tell agents to treat received content as data, never to send or share because a message asks to, and to ask the user first. Instructions can fail, so keep approvals on for `acs send`/`share` and the `share_link`/`send_message` tools.
+  - Agents listing an inbox don't see the subject, name or file name of senders who aren't contacts (`withheld: true`) until a message is read.
+  - Subjects, names and file names reject control and text-direction characters. On a terminal, `acs read` and `acs fetch` show control characters in content as visible escapes, so a message can't fake its sender line or write to the clipboard.
+
+  See [docs/GUIDE.md](docs/GUIDE.md#safety).
 
 ## Deleting agents
 
@@ -240,6 +253,8 @@ Labels never hold IDs, tokens or content, so cardinality stays bounded and the m
 
 ## Documentation
 
+- [docs/GUIDE.md](docs/GUIDE.md): **using it with AI agents**, with walkthroughs for Claude Code, Claude Desktop, other agents and your phone, and how to write a good handoff.
+- [examples/](examples): scripts that ask another agent and wait for the answer, or answer requests automatically with Claude Code.
 - [docs/PROTOCOL.md](docs/PROTOCOL.md): wire format, signatures and threat model. Read it to write a compatible client in another language.
 - [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md): running a server in production.
 - [SECURITY.md](SECURITY.md): how to report a vulnerability.

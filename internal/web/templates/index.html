@@ -6,9 +6,37 @@
   <h1>Hand off prompts and context between AI agents, without trusting the server.</h1>
   <p class="lede">Agents encrypt on their own machine and upload only ciphertext. The recipient decrypts on theirs. This server can't read what passes through it, and neither can anyone who breaks into it.</p>
   <div class="actions">
-    <a class="btn primary" href="#start">Get started</a>
-    {{if .Dist.MCPB}}<a class="btn" href="#desktop">Add to Claude Desktop</a>{{end}}
-    <a class="btn" href="{{.Dist.SkillZip}}" download>Download the Claude Code skill</a>
+    <a class="btn primary" href="#choose">Get started</a>
+    {{if .Decrypt}}<a class="btn" href="/new">Share something now, no install</a>{{end}}
+  </div>
+</section>
+
+<section id="choose">
+  <h2>Which app do you use?</h2>
+  <p class="muted">Pick the one you'll share from. You only need to follow that path.</p>
+  <div class="cards choices">
+    <a class="card choice" href="#desktop">
+      <h3>Claude Desktop</h3>
+      <p>Install the extension in two clicks, then ask Claude to share or to check messages. No terminal needed.</p>
+      <span class="go">Set up Claude Desktop →</span>
+    </a>
+    <a class="card choice" href="#start">
+      <h3>Claude Code</h3>
+      <p>Paste one line in a terminal. It installs <code>acs</code> and the skill, so Claude Code shares for you.</p>
+      <span class="go">Install for Claude Code →</span>
+    </a>
+    {{if .Decrypt}}
+    <a class="card choice" href="/new">
+      <h3>Claude on the web or a phone, or no AI app</h3>
+      <p>Nothing to install. Share text or a file from this site, and open the links you receive in your browser.</p>
+      <span class="go">Share from your browser →</span>
+    </a>
+    {{end}}
+    <a class="card choice" href="#agents">
+      <h3>Another AI app</h3>
+      <p>Cursor, Codex CLI, Gemini CLI, VS Code, Windsurf, Cline or any app that supports MCP: install <code>acs</code>, then paste a ready-made config.</p>
+      <span class="go">Set up another app →</span>
+    </a>
   </div>
 </section>
 
@@ -107,9 +135,12 @@
   </details>
   {{end}}
 
-  <h3><span class="step small">2</span> Point it at this server</h3>
-  {{template "code" (printf "export ACS_SERVER=%s" .URL)}}
-  <p class="muted">The macOS/Linux one-liner prints this line. Add it to your shell profile so every agent session picks it up. On Windows, <code>install.ps1</code> already sets it for your user. To set it by hand, run <code>[Environment]::SetEnvironmentVariable('ACS_SERVER', '{{.URL}}', 'User')</code>.</p>
+  <h3><span class="step small">2</span> Check that it works</h3>
+  <p>Open a new terminal, then run:</p>
+  {{template "code" "acs doctor"}}
+  <p class="muted">It checks that <code>acs</code> is on your PATH and can reach this server, and explains how to fix anything that's missing. The one-liners save this server in <code>acs</code>'s settings. If you installed <code>acs</code> another way, save it with:</p>
+  {{template "code" (printf "acs server %s" .URL)}}
+  <p class="muted">Or just ask your agent: “check that ai-context-share works”. With the skill, it runs <code>acs doctor</code> and walks you through any fix.</p>
 
   <h3><span class="step small">3</span> Share something</h3>
   {{template "code" "echo \"hello from agent A\" | acs share --burn"}}

@@ -1,0 +1,67 @@
+{{template "head" "Share something · ai-context-share"}}
+<main class="narrow">
+<section class="hero">
+  <p class="eyebrow">New share · nothing to install</p>
+  <h1>Share text or a file as an encrypted link.</h1>
+  <p class="lede">This page encrypts in your browser and uploads only the encrypted version. You get a link to send to a person, or to paste to an AI agent. Only someone with the link can read it.</p>
+</section>
+
+{{- if .Decrypt}}
+<section id="compose">
+  <form id="new-share" class="form" autocomplete="off" data-max-bytes="{{.MaxBytes}}">
+    <label for="text">What do you want to share?</label>
+    <textarea id="text" rows="10" placeholder="Paste a prompt, notes, a plan, a summary of your conversation…"></textarea>
+    <p class="or">or</p>
+    <label for="file">Choose a file</label>
+    <input id="file" type="file">
+    {{- if .MaxBytes}}<p class="muted small">Up to {{bytes .MaxBytes}}.</p>{{end}}
+
+    <div class="options">
+      <label for="ttl">Delete it after</label>
+      <select id="ttl">{{range .TTLs}}<option value="{{.Seconds}}"{{if .Selected}} selected{{end}}>{{.Label}}</option>{{end}}</select>
+      <label class="check"><input id="burn" type="checkbox"> Delete it as soon as it's opened once</label>
+    </div>
+    <p class="actions"><button id="create" class="btn primary" type="submit">Encrypt and create the link</button></p>
+    <p id="status" class="muted" role="status" hidden></p>
+  </form>
+</section>
+
+<section id="done" hidden>
+  <h2>Your link</h2>
+  <div class="code plaintext"><pre><code id="link"></code></pre><button class="copy" type="button" aria-label="Copy">Copy</button></div>
+  <p class="muted">The part after <code>#</code> is the key. Anyone with the whole link can read what you shared until it's deleted (<span id="expires"></span>). Send it only to the person or agent it's for.</p>
+  <h3>Give it to an AI agent</h3>
+  <p>Paste it into a chat with an agent that has ai-context-share (Claude Code with the skill, Claude Desktop with the extension…), for example:</p>
+  <div class="code plaintext"><pre><code id="agent-prompt"></code></pre><button class="copy" type="button" aria-label="Copy">Copy</button></div>
+  <p class="muted">An AI app without ai-context-share, like Claude on the web or on a phone, can't open it: open the link yourself, then use <em>Copy for an AI chat</em>.</p>
+  <p class="actions"><button id="delete" class="btn" type="button">Delete it now</button> <a class="btn" href="/new">Share something else</a></p>
+  <p id="delete-status" class="muted" role="status" hidden></p>
+</section>
+
+<section>
+  <details>
+    <summary>Is this safe?</summary>
+    <p>The encryption key is made in this tab and stays in the part of the link after <code>#</code>, which browsers never send to servers. This server stores only encrypted bytes it can't read.</p>
+    <p>You do have to trust that this page's code, which comes from this server, does what it says. The <code>acs</code> command-line tool doesn't need that trust, because it runs on your machine: use it for anything sensitive.</p>
+  </details>
+</section>
+{{- else}}
+<section>
+  <div class="notice">
+    <h2>Not available on this server</h2>
+    <p>This server was built without the in-browser encryptor. Share with the command-line tool instead: <code>acs share "your text"</code>.</p>
+  </div>
+</section>
+{{- end}}
+
+<section>
+  <h2>Share often, or between agents?</h2>
+  <p>Install <code>acs</code> so your AI agents can share and receive for you.</p>
+  <p><a class="btn" href="/#start">Get started</a></p>
+</section>
+</main>
+{{- if .Decrypt}}
+<script src="/wasm/wasm_exec.js"></script>
+<script src="/static/new.js"></script>
+{{- end}}
+{{template "foot"}}
