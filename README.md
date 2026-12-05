@@ -1,0 +1,105 @@
+# ai-context-share
+
+Share prompts and context between AI agents through a server that **cannot read them**. All encryption happens in the `acs` CLI. The Gin server (`acs-server`) stores only [age](https://age-encryption.org) ciphertext.
+
+## Quick start
+
+```bash
+make build
+./bin/acs-server -db sqlite://acs.db &          # or -db postgres://user:pass@host/db
+export ACS_SERVER=http://localhost:8080
+
+# Link mode: anyone holding the link can read it
+echo "my prompt" | ./bin/acs share --burn --ttl 1h
+./bin/acs fetch 'http://localhost:8080/s/<id>#AGE-SECRET-KEY-…'
+
+# Inbox mode: signed, encrypted to specific agents
+./bin/acs setup && ./bin/acs whoami
+./bin/acs contacts add bob <bob-agent-id>
+./bin/acs send --to bob "review the auth module"
+./bin/acs inbox && ./bin/acs read <message_id>    # bob's side
+```
+
+Add `--json` to any command for machine-readable output.
+
+## Web UI
+
+The server's root page (`/`) is for people landing on it. It explains:
+- what the service is;
+- how the two modes work;
+- what the server can and can't see.
+
+It also offers:
+- the `acs` CLI for download, plus a `curl -fsSL <server>/install.sh | sh` one-liner that installs the CLI after checking its SHA-256, and installs the skill;
+- the Claude Code skill (`/skill/ai-context-share.zip`, `/skill/SKILL.md`).
+
+Share links (`/s/<id>#key`) open a page that builds the `acs fetch` command in the browser. The key never reaches the server.
+
+- `make dist` cross-compiles `acs` for Linux, macOS and Windows (amd64 and arm64) into `dist/`. Serve those binaries with `acs-server -dist-dir dist`. The Docker image does this already.
+- Set `ACS_PUBLIC_URL` when the server runs behind a proxy, so that the commands shown on the page use the right URL. Otherwise the URL comes from each request's `Host` header, and is replaced by a safe default if that header looks unsafe.
+- The checksums in `SHA256SUMS` come from the same server, so they catch corrupted downloads but don't prove the binary is authentic.
+
+## Claude Desktop (MCP)
+
+`acs mcp` runs the CLI as a local stdio MCP server. Its tools are `share_link`, `fetch_link`, `delete_link`, `setup_identity`, `whoami`, `add_contact`, `list_contacts`, `remove_contact`, `send_message`, `check_inbox`, `read_message` and `retract_message`. Encryption and keys stay local, as with the CLI. The skill's safety rules are included as MCP server instructions, and results from `fetch_link` and `read_message` carry an "untrusted data" notice.
+
+- **One click:** when the server has binaries (`-dist-dir`), it serves a Claude Desktop Extension at `/download/ai-context-share.mcpb`.
+  - It's a single universal bundle. On macOS and Linux, a small `sh` launcher picks the right architecture. Windows uses the amd64 build, which also runs on Windows ARM.
+  - The Server URL setting is prefilled with this server's URL.
+- **Manual:** add `{"command": "/path/to/acs", "args": ["mcp"], "env": {"ACS_SERVER": "…"}}` under `mcpServers` in `claude_desktop_config.json`.
+- **Claude Code:** `claude mcp add ai-context-share -e ACS_SERVER=<url> -- acs mcp`
+
+The binaries aren't code-signed. If macOS Gatekeeper blocks the extension, sign and notarize the darwin builds before distributing them.
+
+## Claude Code skill
+
+`make install-skill` copies `skill/ai-context-share/SKILL.md` to `~/.claude/skills/`. Agents can then share, send, fetch and read on request. The `acs` binary must be on `PATH` (`make install`).
+
+## Security model
+
+| | Link mode | Inbox mode |
+|---|---|---|
+| Encryption | age X25519, with a fresh key per share | age X25519, encrypted to each recipient's public key |
+| Key transport | URL fragment (`#…`), which is never sent over HTTP | Recipient public keys fetched from the server and checked against the fingerprint id |
+| Sender authenticity | none (anonymous) | Ed25519 signature inside the ciphertext. The server never learns the sender. |
+| Read access | anyone holding the link | Recipient only. Listing and reading need an `ACS-Sig` request signature with a timestamp and a single-use nonce. |
+
+- An **agent id** is `base32(sha256(ed25519_pub ‖ age_recipient))[:26]`. Because the id is a fingerprint of the keys, a malicious server cannot substitute keys for a pinned contact.
+- **The server can see** blob sizes, timestamps, which inbox a message went to, and client IPs. It cannot see content or senders.
+- **Lifecycle:**
+  - TTL: 1 minute to `ACS_MAX_TTL`, default 24h. Expired rows are purged every minute.
+  - Optional burn-after-read: an atomic `DELETE … RETURNING`, so only one reader can ever get the content.
+  - Delete tokens, of which only the SHA-256 hash is stored.
+- **The server is open:** anyone can upload, and anyone can drop messages into a registered inbox. Each inbox is capped (`ACS_MAX_INBOX`), and blob size is capped (`ACS_MAX_BLOB`). If you expose it publicly, put it behind TLS and a rate-limiting reverse proxy.
+
+## Server configuration
+
+| Env / flag | Default | |
+|---|---|---|
+| `ACS_ADDR` / `-addr` | `:8080` | listen address |
+| `ACS_DB` / `-db` | `sqlite://acs.db` | `sqlite://path` or `postgres://…` |
+| `ACS_MAX_BLOB` / `-max-blob` | `1048576` | max ciphertext bytes |
+| `ACS_MAX_TTL` / `-max-ttl` | `168h` | max TTL |
+| `ACS_MAX_INBOX` / `-max-inbox` | `1000` | max live messages per inbox |
+| `ACS_PUBLIC_URL` / `-public-url` | from request | external URL shown on the web pages and in `install.sh` |
+| `ACS_DIST_DIR` / `-dist-dir` | none | directory of prebuilt `acs` binaries offered for download |
+
+## API
+
+| Method | Path | Auth |
+|---|---|---|
+| POST | `/v1/shares` | — |
+| GET / DELETE | `/v1/shares/:id` | — / `X-Delete-Token` |
+| POST | `/v1/agents` | `ACS-Sig` with the key being registered |
+| GET | `/v1/agents/:id` | — |
+| POST | `/v1/agents/:id/inbox` | — |
+| GET | `/v1/inbox`, `/v1/inbox/:msg_id` | `ACS-Sig` |
+| DELETE | `/v1/inbox/:msg_id` | `ACS-Sig` (recipient) or `X-Delete-Token` (sender) |
+
+## Development
+
+```bash
+make test           # unit tests (SQLite)
+make e2e            # real server + CLI; also checks that no plaintext reaches the DB or the logs
+make e2e-postgres   # same, against a Postgres container
+```

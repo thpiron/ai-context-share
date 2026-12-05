@@ -1,0 +1,42 @@
+.PHONY: build dist test e2e e2e-postgres install install-skill docker clean
+
+PLATFORMS := linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64
+
+build:
+	go build -o bin/ ./cmd/...
+
+# Cross-compiles acs for every platform into dist/, for acs-server -dist-dir dist.
+dist:
+	@mkdir -p dist
+	@for p in $(PLATFORMS); do \
+	  os=$${p%/*}; arch=$${p#*/}; ext=; [ $$os = windows ] && ext=.exe; \
+	  echo "acs-$$os-$$arch$$ext"; \
+	  CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch go build -trimpath -ldflags="-s -w" -o dist/acs-$$os-$$arch$$ext ./cmd/acs || exit 1; \
+	done
+
+test:
+	go test ./...
+
+e2e:
+	scripts/e2e.sh
+
+# Runs store tests and the e2e suite against a throwaway Postgres container.
+e2e-postgres:
+	docker run -d --rm --name acs-pg-e2e -e POSTGRES_PASSWORD=test -e POSTGRES_DB=acs -p 15432:5432 postgres:17-alpine >/dev/null
+	@until docker exec acs-pg-e2e pg_isready -U postgres -d acs >/dev/null 2>&1; do sleep 0.5; done; sleep 1
+	ACS_TEST_PG="postgres://postgres:test@127.0.0.1:15432/acs?sslmode=disable" go test -count=1 ./internal/store/ ; \
+	  rc=$$?; scripts/e2e.sh "postgres://postgres:test@127.0.0.1:15432/acs?sslmode=disable" || rc=1; \
+	  docker stop acs-pg-e2e >/dev/null; exit $$rc
+
+install:
+	go install ./cmd/acs ./cmd/acs-server
+
+install-skill:
+	mkdir -p $(HOME)/.claude/skills/ai-context-share
+	cp skill/ai-context-share/SKILL.md $(HOME)/.claude/skills/ai-context-share/SKILL.md
+
+docker:
+	docker build -t acs-server .
+
+clean:
+	rm -rf bin dist

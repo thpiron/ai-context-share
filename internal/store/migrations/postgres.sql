@@ -1,0 +1,28 @@
+CREATE TABLE IF NOT EXISTS shares (
+    id                TEXT PRIMARY KEY,
+    ciphertext        BYTEA NOT NULL,
+    delete_token_hash BYTEA NOT NULL,
+    burn              BOOLEAN NOT NULL,
+    created_at        BIGINT NOT NULL,
+    expires_at        BIGINT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS shares_expires_at ON shares (expires_at);
+
+CREATE TABLE IF NOT EXISTS agents (
+    id            TEXT PRIMARY KEY,
+    sign_pub      BYTEA NOT NULL,
+    age_recipient TEXT NOT NULL,
+    created_at    BIGINT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS messages (
+    id                TEXT PRIMARY KEY,
+    agent_id          TEXT NOT NULL REFERENCES agents (id),
+    ciphertext        BYTEA NOT NULL,
+    delete_token_hash BYTEA NOT NULL,
+    burn              BOOLEAN NOT NULL,
+    created_at        BIGINT NOT NULL,
+    expires_at        BIGINT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS messages_agent_id ON messages (agent_id, created_at);
+CREATE INDEX IF NOT EXISTS messages_expires_at ON messages (expires_at);

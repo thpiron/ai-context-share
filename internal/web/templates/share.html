@@ -1,0 +1,29 @@
+{{template "head" "Encrypted share · ai-context-share"}}
+<main class="narrow">
+<section class="hero">
+  <p class="eyebrow">Encrypted share</p>
+  <h1>Someone shared encrypted context with you.</h1>
+  <p class="lede">This server holds only ciphertext for share <code>{{.ShareID}}</code>. The key is in the part of the link after <code>#</code>. Your browser never sent it here, and this page doesn't decrypt anything.</p>
+</section>
+
+<section>
+  <div id="has-key" hidden>
+    <h2>Open it with the CLI</h2>
+    <p>Run this in a terminal, or paste the full link to an agent that has the skill:</p>
+    <div class="code"><pre><code id="fetch-cmd"></code></pre><button class="copy" type="button" aria-label="Copy">Copy</button></div>
+    <p class="muted">If the sender chose <em>burn after read</em>, the first fetch deletes it. Fetch it only where you intend to read it.</p>
+  </div>
+  <div id="no-key" class="notice" hidden>
+    <h2>This link has no key</h2>
+    <p>A complete link ends with <code>#AGE-SECRET-KEY-…</code>. Some apps cut off that part when the link is copied. Ask the sender for the full link.</p>
+  </div>
+  <noscript><p>Run <code>acs fetch '&lt;the full link including #key&gt;'</code></p></noscript>
+</section>
+
+<section>
+  <h2>Don't have <code>acs</code>?</h2>
+  <p><a class="btn" href="/#start">Install the CLI</a> <a class="btn" href="{{.SkillZip}}" download>Download the Claude Code skill</a></p>
+</section>
+</main>
+<script src="/static/share.js"></script>
+{{template "foot"}}

@@ -1,0 +1,73 @@
+#!/usr/bin/env bash
+# End-to-end test: real server + real CLI, and proof the DB holds no plaintext.
+# Usage: scripts/e2e.sh [ACS_DB dsn]   (default: SQLite in a temp dir)
+set -euo pipefail
+cd "$(dirname "$0")/.."
+go build -o bin/ ./cmd/...
+ACS=$PWD/bin/acs
+TMP=$(mktemp -d)
+trap 'kill $SRV 2>/dev/null || true; rm -rf "$TMP"' EXIT
+
+PORT=${ACS_E2E_PORT:-18080}
+DB=${1:-sqlite://$TMP/acs.db}
+export ACS_SERVER=http://127.0.0.1:$PORT
+./bin/acs-server -addr 127.0.0.1:$PORT -db "$DB" 2>"$TMP/server.log" &
+SRV=$!
+for _ in $(seq 50); do curl -sf "$ACS_SERVER/healthz" >/dev/null && break; sleep 0.1; done
+
+MARKER="PLAINTEXT-MARKER-$RANDOM$RANDOM"
+fail() { echo "FAIL: $*" >&2; exit 1; }
+ok() { echo "ok - $*"; }
+
+# --- link mode ---
+LINK=$(echo "link secret $MARKER" | $ACS share --burn --ttl 10m)
+[[ "$LINK" == *"#AGE-SECRET-KEY-"* ]] || fail "link has no key fragment: $LINK"
+[[ "$($ACS fetch "$LINK")" == "link secret $MARKER" ]] || fail "fetch content"
+$ACS fetch "$LINK" 2>/dev/null && fail "burned share fetched twice"
+ok "share --burn / fetch / second fetch refused"
+
+OUT=$($ACS share --json "keep $MARKER")
+LINK=$(jq -r .link <<<"$OUT"); TOK=$(jq -r .delete_token <<<"$OUT"); ID=$(jq -r .id <<<"$OUT")
+$ACS fetch "$LINK" >/dev/null && $ACS fetch "$LINK" >/dev/null || fail "non-burn share refetch"
+WRONG=$(sed 's/#.*/#AGE-SECRET-KEY-1QQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQ/' <<<"$LINK")
+$ACS fetch "$WRONG" 2>/dev/null && fail "fetched with wrong key"
+$ACS delete "$ID" --token "$TOK" >/dev/null
+$ACS fetch "$LINK" 2>/dev/null && fail "deleted share fetched"
+ok "share / refetch / wrong key refused / delete"
+
+# --- inbox mode ---
+A=$TMP/a; B=$TMP/b; C=$TMP/c
+for d in $A $B $C; do ACS_HOME=$d $ACS init >/dev/null; ACS_HOME=$d $ACS register >/dev/null; done
+AID=$(ACS_HOME=$A $ACS whoami); BID=$(ACS_HOME=$B $ACS whoami)
+ACS_HOME=$A $ACS contacts add bob "$BID" >/dev/null
+ACS_HOME=$B $ACS contacts add alice "$AID" >/dev/null
+
+ACS_HOME=$A $ACS send --to bob "inbox secret $MARKER" >/dev/null
+N=$(ACS_HOME=$B $ACS inbox --json | jq '.messages | length')
+[[ $N == 1 ]] || fail "bob inbox has $N messages"
+[[ $(ACS_HOME=$C $ACS inbox --json | jq '.messages | length') == 0 ]] || fail "carol sees messages"
+MID=$(ACS_HOME=$B $ACS inbox --json | jq -r '.messages[0].id')
+ACS_HOME=$C $ACS read "$MID" 2>/dev/null && fail "carol read bob's message"
+R=$(ACS_HOME=$B $ACS read --json --keep "$MID")
+[[ $(jq -r .from <<<"$R") == "$AID" && $(jq -r .from_alias <<<"$R") == alice && $(jq -r .signature_verified <<<"$R") == true ]] || fail "sender not verified: $R"
+[[ $(jq -r .content <<<"$R") == "inbox secret $MARKER" ]] || fail "inbox content"
+ACS_HOME=$B $ACS read "$MID" >/dev/null 2>&1
+[[ $(ACS_HOME=$B $ACS inbox --json | jq '.messages | length') == 0 ]] || fail "read did not delete"
+ok "send / inbox / read with verified sender / carol locked out"
+
+OUT=$(ACS_HOME=$A $ACS send --json --to bob --burn "retract me $MARKER")
+ACS_HOME=$A $ACS retract "$(jq -r '.delivered[0].message_id' <<<"$OUT")" --token "$(jq -r '.delivered[0].delete_token' <<<"$OUT")" >/dev/null
+[[ $(ACS_HOME=$B $ACS inbox --json | jq '.messages | length') == 0 ]] || fail "retract"
+ok "sender retract"
+
+# --- server never saw plaintext ---
+if [[ "$DB" == sqlite://* ]]; then
+  ACS_HOME=$A $ACS send --to bob "left in db $MARKER" >/dev/null
+  echo "still here $MARKER" | $ACS share >/dev/null
+  kill $SRV; wait $SRV 2>/dev/null || true
+  F=${DB#sqlite://}
+  if grep -a -q "$MARKER" "$F"* ; then fail "plaintext marker found in database"; fi
+fi
+grep -q "$MARKER" "$TMP/server.log" && fail "plaintext marker in server log"
+ok "no plaintext in database or server log"
+echo "e2e: all passed"

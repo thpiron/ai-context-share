@@ -1,0 +1,71 @@
+#!/bin/sh
+# Installs the ai-context-share CLI (acs) and its Claude Code skill.
+# Source: {{.URL}}/install.sh
+#
+#   ACS_BIN_DIR    where to put acs        (default: ~/.local/bin)
+#   ACS_SKILL_DIR  where to put the skill  (default: ~/.claude/skills/ai-context-share)
+set -eu
+
+ACS_SERVER='{{.URL}}'
+BIN_DIR="${ACS_BIN_DIR:-$HOME/.local/bin}"
+SKILL_DIR="${ACS_SKILL_DIR:-$HOME/.claude/skills/ai-context-share}"
+
+say() { printf '%s\n' "$*"; }
+die() { printf 'acs install: %s\n' "$*" >&2; exit 1; }
+{{if not .Binaries}}
+die "this server does not offer prebuilt binaries; build acs from source (make install) and copy the skill from $ACS_SERVER/skill/SKILL.md"
+{{end}}
+case "$(uname -s)" in
+  Linux) os=linux ;;
+  Darwin) os=darwin ;;
+  *) die "unsupported OS $(uname -s); download a binary from $ACS_SERVER/#start" ;;
+esac
+case "$(uname -m)" in
+  x86_64|amd64) arch=amd64 ;;
+  aarch64|arm64) arch=arm64 ;;
+  *) die "unsupported architecture $(uname -m)" ;;
+esac
+
+if command -v curl >/dev/null 2>&1; then
+  fetch() { curl -fsSL "$1" -o "$2"; }
+elif command -v wget >/dev/null 2>&1; then
+  fetch() { wget -qO "$2" "$1"; }
+else
+  die "curl or wget is required"
+fi
+if command -v sha256sum >/dev/null 2>&1; then
+  sha256() { sha256sum "$1" | cut -d' ' -f1; }
+elif command -v shasum >/dev/null 2>&1; then
+  sha256() { shasum -a 256 "$1" | cut -d' ' -f1; }
+else
+  die "sha256sum or shasum is required"
+fi
+
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT INT TERM
+
+file="acs-$os-$arch"
+say "Downloading $file from $ACS_SERVER"
+fetch "$ACS_SERVER/download/$file" "$tmp/acs" || die "download failed"
+fetch "$ACS_SERVER/download/SHA256SUMS" "$tmp/SHA256SUMS" || die "checksum download failed"
+want=$(awk -v f="$file" '$2 == f { print $1 }' "$tmp/SHA256SUMS")
+got=$(sha256 "$tmp/acs")
+[ -n "$want" ] || die "no checksum listed for $file"
+[ "$want" = "$got" ] || die "checksum mismatch for $file"
+
+mkdir -p "$BIN_DIR"
+chmod 0755 "$tmp/acs"
+mv "$tmp/acs" "$BIN_DIR/acs"
+say "Installed acs to $BIN_DIR/acs"
+
+mkdir -p "$SKILL_DIR"
+fetch "$ACS_SERVER/skill/SKILL.md" "$SKILL_DIR/SKILL.md" || die "skill download failed"
+say "Installed the Claude Code skill to $SKILL_DIR"
+
+say ""
+case ":$PATH:" in
+  *":$BIN_DIR:"*) ;;
+  *) say "Add acs to your PATH:   export PATH=\"$BIN_DIR:\$PATH\"" ;;
+esac
+say "Point acs at this server: export ACS_SERVER=$ACS_SERVER"
+say "Then, for inbox mode:     acs init && acs register"
