@@ -78,7 +78,8 @@ ACS_HOME=$D $ACS whoami >/dev/null 2>&1 && fail "identity still loads after --fo
 ok "unregister --forget deletes local keys"
 
 E=$TMP/erin; ACS_HOME=$E $ACS setup >/dev/null; EID=$(ACS_HOME=$E $ACS whoami)
-./bin/acs-server agents list -db "$DB" | grep -q "^$EID " || fail "agents list misses erin"
+LIST=$(./bin/acs-server agents list -db "$DB" 2>&1) || fail "agents list: $LIST"
+grep -q "^$EID " <<<"$LIST" || fail "agents list misses erin ($EID): $LIST"
 [[ $(./bin/acs-server agents list -db "$DB" -json | jq 'length') -ge 3 ]] || fail "agents list -json"
 ./bin/acs-server agents delete -db "$DB" "$EID" | grep -q "deleted $EID" || fail "operator delete"
 ./bin/acs-server agents delete -db "$DB" "$EID" 2>/dev/null && fail "operator delete twice"
