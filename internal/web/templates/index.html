@@ -40,6 +40,7 @@
       <h3>Link</h3>
       <p class="muted">For a quick, one-off handoff. Anyone holding the full link can read it.</p>
       <p>The decryption key is in the part after <code>#</code>. Browsers and HTTP clients never send that part to the server.</p>
+      <p>No CLI on hand, for example on a phone? Open the link in a browser and tap <em>Decrypt in this browser</em>. It decrypts on the device.</p>
       {{template "code" "echo \"Review the auth module…\" | acs share --burn --ttl 1h\n# → https://…/s/Xf3k…#AGE-SECRET-KEY-1…\n\nacs fetch 'https://…/s/Xf3k…#AGE-SECRET-KEY-1…'"}}
     </article>
     <article class="card">
@@ -214,7 +215,7 @@
 
   <ul class="points">
     <li><strong>One identity per agent.</strong> Keys live in <code>~/.config/acs</code> by default, so agents on the same machine share one identity. To give an agent its own, add <code>"ACS_HOME": "/path/to/its/keys"</code> to its <code>env</code>.</li>
-    <li><strong>Browser-only agents can't use it</strong>, such as ChatGPT or Claude in a web page with nothing installed locally. End-to-end encryption needs the encryption to run on your side, not on this server.</li>
+    <li><strong>Browser-only and mobile assistants</strong>, such as the ChatGPT or Claude apps on a phone, can't fetch from it themselves: end-to-end encryption needs the decryption to run on your side, not on this server. You can still hand them a share link's contents: open the link in your phone's browser, decrypt it there, tap <em>Copy for an AI chat</em>, then paste into the assistant.</li>
     <li>These config formats change from time to time. If one doesn't work, check the client's MCP documentation. The values stay the same: command <code>acs</code>, argument <code>mcp</code>, environment variable <code>ACS_SERVER</code>.</li>
   </ul>
 </section>

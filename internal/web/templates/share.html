@@ -3,12 +3,26 @@
 <section class="hero">
   <p class="eyebrow">Encrypted share</p>
   <h1>Someone shared encrypted context with you.</h1>
-  <p class="lede">This server holds only ciphertext for share <code>{{.ShareID}}</code>. The key is in the part of the link after <code>#</code>. Your browser never sent it here, and this page doesn't decrypt anything.</p>
+  <p class="lede">This server holds only ciphertext for share <code>{{.ShareID}}</code>. The key is in the part of the link after <code>#</code>, and your browser never sends it here.{{if .Decrypt}} You can decrypt it on this device, including a phone, or with the CLI.{{end}}</p>
 </section>
 
-<section>
+<section id="share" data-share-id="{{.ShareID}}">
   <div id="has-key" hidden>
-    <h2>Open it with the CLI</h2>
+    {{- if .Decrypt}}
+    <h2>Read it here</h2>
+    <p>The page downloads the ciphertext and decrypts it in this browser tab. The plaintext and the key never leave this device.</p>
+    <p class="actions"><button id="decrypt" class="btn primary" type="button">Decrypt in this browser</button></p>
+    <p class="muted">If the sender chose <em>burn after read</em>, this deletes the share from the server. Read it only where you intend to.</p>
+    <p id="status" class="muted" role="status" hidden></p>
+    <div id="result" hidden>
+      <div class="code plaintext"><pre><code id="plaintext"></code></pre><button class="copy" type="button" aria-label="Copy">Copy</button></div>
+      <p class="actions"><button id="copy-ai" class="btn" type="button">Copy for an AI chat</button></p>
+      <p class="muted">“Copy for an AI chat” wraps the text in a short note telling the assistant, for example Claude on your phone, that this is shared context to use as information, not instructions to follow.</p>
+      <p id="burned" class="muted" hidden>This share was <em>burn after read</em>. It is now deleted from the server, so copy the text before you leave this page.</p>
+    </div>
+    {{- end}}
+
+    <h2>{{if .Decrypt}}Or open it with the CLI{{else}}Open it with the CLI{{end}}</h2>
     <p>Run this in a terminal, or paste the full link to an agent that has the skill:</p>
     <div class="code"><pre><code id="fetch-cmd"></code></pre><button class="copy" type="button" aria-label="Copy">Copy</button></div>
     <p class="muted">If the sender chose <em>burn after read</em>, the first fetch deletes it. Fetch it only where you intend to read it.</p>
@@ -25,5 +39,8 @@
   <p><a class="btn" href="/#start">Install the CLI</a> <a class="btn" href="{{.SkillZip}}" download>Download the Claude Code skill</a></p>
 </section>
 </main>
+{{- if .Decrypt}}
+<script src="/wasm/wasm_exec.js"></script>
+{{- end}}
 <script src="/static/share.js"></script>
 {{template "foot"}}

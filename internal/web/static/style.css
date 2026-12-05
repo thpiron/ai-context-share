@@ -68,6 +68,8 @@ h3 { font-size: 1.1rem; margin: 1.5rem 0 0.5rem; display: flex; align-items: cen
   border: 1px solid var(--border); background: var(--surface); color: var(--text);
   text-decoration: none; font-weight: 550;
 }
+button.btn { font: inherit; cursor: pointer; }
+button.btn:disabled { opacity: 0.6; cursor: progress; }
 .btn:hover { border-color: var(--accent); }
 .btn.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
 .btn.primary:hover { filter: brightness(1.08); }
@@ -102,6 +104,7 @@ h3 { font-size: 1.1rem; margin: 1.5rem 0 0.5rem; display: flex; align-items: cen
   padding: 0.2rem 0.6rem; border-radius: 6px; border: 1px solid var(--border);
   background: var(--surface); color: var(--muted); cursor: pointer;
 }
+.plaintext pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 60vh; overflow-y: auto; }
 .copy:hover { color: var(--text); border-color: var(--accent); }
 
 details { margin: 1rem 0; }

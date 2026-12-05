@@ -263,3 +263,35 @@ func TestAgentConfigs(t *testing.T) {
 		}
 	}
 }
+
+func TestBrowserDecryptor(t *testing.T) {
+	r, h := newRouter(t, Config{})
+	page := get(r, "/s/abc")
+	csp := page.Header().Get("Content-Security-Policy")
+	if h.wasm == nil {
+		// Built by `make wasm`; without it the page must not offer decryption.
+		if strings.Contains(page.Body.String(), "Decrypt in this browser") || get(r, "/wasm/decrypt.wasm").Code != 404 {
+			t.Error("decryptor offered but not built")
+		}
+		t.Skip("decryptor not built: run make wasm")
+	}
+	if !strings.Contains(page.Body.String(), "Decrypt in this browser") || !strings.Contains(page.Body.String(), "/wasm/wasm_exec.js") {
+		t.Error("share page doesn't offer decryption")
+	}
+	if !strings.Contains(csp, "script-src 'self' 'wasm-unsafe-eval'") || !strings.Contains(csp, "default-src 'self'") {
+		t.Errorf("share page CSP: %q", csp)
+	}
+	if get(r, "/").Header().Get("Content-Security-Policy") != "" {
+		t.Error("wasm CSP leaked to other pages")
+	}
+	w := get(r, "/wasm/decrypt.wasm", "Accept-Encoding", "gzip, br")
+	if w.Code != 200 || w.Header().Get("Content-Type") != "application/wasm" || w.Header().Get("Content-Encoding") != "gzip" {
+		t.Fatalf("wasm gzip: %d %v", w.Code, w.Header())
+	}
+	if w := get(r, "/wasm/decrypt.wasm"); !bytes.HasPrefix(w.Body.Bytes(), []byte("\x00asm")) || w.Header().Get("Content-Encoding") != "" {
+		t.Error("wasm identity encoding")
+	}
+	if w := get(r, "/wasm/wasm_exec.js"); w.Code != 200 || !strings.Contains(w.Body.String(), "globalThis.Go") {
+		t.Error("wasm_exec.js")
+	}
+}

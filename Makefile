@@ -1,9 +1,14 @@
-.PHONY: build dist test e2e e2e-postgres install install-skill docker clean
+.PHONY: build wasm dist test e2e e2e-postgres install install-skill docker clean
 
 PLATFORMS := linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64
 
-build:
-	go build -o bin/ ./cmd/...
+build: wasm
+	go build -o bin/ ./cmd/acs ./cmd/acs-server
+
+# Browser decryptor for the share page, embedded into acs-server.
+wasm:
+	GOOS=js GOARCH=wasm go build -trimpath -ldflags="-s -w" -o internal/web/wasm/decrypt.wasm ./cmd/acs-wasm
+	cp "$$(go env GOROOT)/lib/wasm/wasm_exec.js" internal/web/wasm/wasm_exec.js
 
 # Cross-compiles acs for every platform into dist/, for acs-server -dist-dir dist.
 dist:
@@ -39,4 +44,4 @@ docker:
 	docker build -t acs-server .
 
 clean:
-	rm -rf bin dist
+	rm -rf bin dist internal/web/wasm/decrypt.wasm internal/web/wasm/wasm_exec.js

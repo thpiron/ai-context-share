@@ -3,3 +3,5 @@ bin/
 *.db-wal
 *.db-shm
 dist/
+internal/web/wasm/*.wasm
+internal/web/wasm/wasm_exec.js

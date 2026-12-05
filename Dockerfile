@@ -3,6 +3,8 @@ WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
+RUN GOOS=js GOARCH=wasm go build -trimpath -ldflags="-s -w" -o internal/web/wasm/decrypt.wasm ./cmd/acs-wasm && \
+    cp "$(go env GOROOT)/lib/wasm/wasm_exec.js" internal/web/wasm/
 RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/acs-server ./cmd/acs-server
 RUN mkdir -p /out/data /out/dist && \
     for p in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64; do \

@@ -5,6 +5,7 @@ package web
 import (
 	"archive/zip"
 	"bytes"
+	"compress/gzip"
 	"crypto/sha256"
 	"embed"
 	"encoding/hex"
@@ -33,6 +34,12 @@ import (
 
 //go:embed templates static
 var assets embed.FS
+
+// wasmFS holds the browser decryptor built by `make wasm` (see wasm/README.md).
+// Without it the share page only shows the CLI command.
+//
+//go:embed wasm
+var wasmFS embed.FS
 
 type Config struct {
 	// PublicURL is the server's external base URL. If empty it is derived
@@ -73,6 +80,9 @@ type Handler struct {
 	sums     []byte
 	started  time.Time
 
+	// Browser decryptor; nil when not built.
+	wasm, wasmGz, wasmExec []byte
+
 	mcpbMu    sync.Mutex
 	mcpbCache map[string][]byte // Desktop Extension bundle per base URL
 }
@@ -97,12 +107,33 @@ func New(cfg Config) (*Handler, error) {
 	if h.skillZip, err = buildSkillZip(); err != nil {
 		return nil, err
 	}
+	if err := h.loadWasm(); err != nil {
+		return nil, err
+	}
 	if cfg.DistDir != "" {
 		if err := h.scanDist(); err != nil {
 			return nil, err
 		}
 	}
 	return h, nil
+}
+
+func (h *Handler) loadWasm() error {
+	bin, err1 := wasmFS.ReadFile("wasm/decrypt.wasm")
+	exec, err2 := wasmFS.ReadFile("wasm/wasm_exec.js")
+	if err1 != nil || err2 != nil {
+		return nil // not built: fall back to the CLI command
+	}
+	var buf bytes.Buffer
+	zw, _ := gzip.NewWriterLevel(&buf, gzip.BestCompression)
+	if _, err := zw.Write(bin); err != nil {
+		return err
+	}
+	if err := zw.Close(); err != nil {
+		return err
+	}
+	h.wasm, h.wasmGz, h.wasmExec = bin, buf.Bytes(), exec
+	return nil
 }
 
 func buildSkillZip() ([]byte, error) {
@@ -172,6 +203,22 @@ func (h *Handler) Register(r *gin.Engine) {
 	r.GET("/install.sh", h.installScript("install.sh.tmpl", "text/x-shellscript; charset=utf-8"))
 	r.GET("/install.ps1", h.installScript("install.ps1.tmpl", "text/plain; charset=utf-8"))
 	r.GET("/download/:file", h.download)
+	if h.wasm != nil {
+		r.GET("/wasm/decrypt.wasm", h.wasmHandler)
+		r.GET("/wasm/wasm_exec.js", func(c *gin.Context) {
+			c.Data(http.StatusOK, "text/javascript; charset=utf-8", h.wasmExec)
+		})
+	}
+}
+
+func (h *Handler) wasmHandler(c *gin.Context) {
+	c.Header("Vary", "Accept-Encoding")
+	if strings.Contains(c.GetHeader("Accept-Encoding"), "gzip") {
+		c.Header("Content-Encoding", "gzip")
+		c.Data(http.StatusOK, "application/wasm", h.wasmGz)
+		return
+	}
+	c.Data(http.StatusOK, "application/wasm", h.wasm)
 }
 
 // validBaseURL accepts http(s)://host[:port][/path] made of characters that
@@ -217,6 +264,7 @@ type pageData struct {
 	SkillMD  string
 	MCPB     string // empty when no binaries are available
 	ShareID  string
+	Decrypt  bool // the browser decryptor is available
 	Agents   AgentConfigs
 }
 
@@ -251,6 +299,7 @@ func (h *Handler) data(c *gin.Context) pageData {
 		SkillMD:  "/skill/SKILL.md",
 		MCPB:     h.mcpbPath(),
 		Agents:   agentConfigs(h.baseURL(c)),
+		Decrypt:  h.wasm != nil,
 	}
 }
 
@@ -295,6 +344,10 @@ func (h *Handler) sharePage(c *gin.Context) {
 	d := h.data(c)
 	d.ShareID = c.Param("id")
 	c.Header("Cache-Control", "no-store")
+	if d.Decrypt {
+		// Same policy as every page, plus permission to compile the decryptor.
+		c.Header("Content-Security-Policy", "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self' 'wasm-unsafe-eval'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+	}
 	h.render(c, "share.html", d)
 }
 

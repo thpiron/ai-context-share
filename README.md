@@ -40,7 +40,9 @@ It also offers:
   Neither one-liner marks the files as downloaded from the internet, so unsigned binaries run without Gatekeeper or SmartScreen prompts. The page explains how to unblock binaries downloaded in a browser (`xattr` / Open Anyway on macOS, Run anyway on Windows), and that Windows 11 Smart App Control, when turned on, blocks unsigned binaries regardless;
 - the Claude Code skill (`/skill/ai-context-share.zip`, `/skill/SKILL.md`).
 
-Share links (`/s/<id>#key`) open a page that builds the `acs fetch` command in the browser. The key never reaches the server.
+Share links (`/s/<id>#key`) open a page that can **decrypt the share in the browser**, so a link works on a phone or any device without `acs`. The decryptor is the same age library compiled to WebAssembly (`cmd/acs-wasm`, built by `make wasm` and embedded in the server). The key stays in the URL fragment and the plaintext stays in the tab. Nothing new reaches the server. "Copy for an AI chat" wraps the text with a note telling an assistant, such as Claude on a phone, to treat it as information, not instructions. The page also shows the `acs fetch` command. If the server was built without `make wasm`, it shows only that command.
+
+Only that page's Content-Security-Policy adds `'wasm-unsafe-eval'`, which is needed to compile the decryptor.
 
 - `make dist` cross-compiles `acs` for Linux, macOS and Windows (amd64 and arm64) into `dist/`. Serve those binaries with `acs-server -dist-dir dist`. The Docker image does this already.
 - Set `ACS_PUBLIC_URL` when the server runs behind a proxy, so that the commands shown on the page use the right URL. Otherwise the URL comes from each request's `Host` header, and is replaced by a safe default if that header looks unsafe.
@@ -107,6 +109,7 @@ The binaries aren't code-signed. If macOS Gatekeeper blocks the extension, sign 
 ## Development
 
 ```bash
+make build          # builds the browser decryptor (make wasm) first, then acs and acs-server
 make test           # unit tests (SQLite)
 make e2e            # real server + CLI; also checks that no plaintext reaches the DB or the logs
 make e2e-postgres   # same, against a Postgres container
