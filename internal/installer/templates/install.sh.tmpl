@@ -1,25 +1,29 @@
 #!/bin/sh
 # Installs the ai-context-share CLI (acs) and its Claude Code skill.
-# Source: {{.URL}}/install.sh
+# Source: {{.Source}}
 #
-#   ACS_BIN_DIR    where to put acs        (default: ~/.local/bin)
-#   ACS_SKILL_DIR  where to put the skill  (default: ~/.claude/skills/ai-context-share)
+#   ACS_SERVER         the ai-context-share server to use{{if .Server}} (default: {{.Server}}){{end}}
+#   ACS_BIN_DIR        where to put acs        (default: ~/.local/bin)
+#   ACS_SKILL_DIR      where to put the skill  (default: ~/.claude/skills/ai-context-share)
+#   ACS_DOWNLOAD_BASE  where to download from  (default: {{.Base}})
+#
+# The binary is checked against SHA256SUMS from the same place before it is
+# installed.
 set -eu
 
-ACS_SERVER='{{.URL}}'
+BASE="${ACS_DOWNLOAD_BASE:-{{.Base}}}"
+SERVER="${ACS_SERVER:-{{.Server}}}"
 BIN_DIR="${ACS_BIN_DIR:-$HOME/.local/bin}"
 SKILL_DIR="${ACS_SKILL_DIR:-$HOME/.claude/skills/ai-context-share}"
 
 say() { printf '%s\n' "$*"; }
 die() { printf 'acs install: %s\n' "$*" >&2; exit 1; }
-{{if not .Binaries}}
-die "this server does not offer prebuilt binaries; build acs from source (make install) and copy the skill from $ACS_SERVER/skill/SKILL.md"
-{{end}}
+
 case "$(uname -s)" in
   Linux) os=linux ;;
   Darwin) os=darwin ;;
-  MINGW*|MSYS*|CYGWIN*) die "on Windows, run this in PowerShell instead: irm $ACS_SERVER/install.ps1 | iex" ;;
-  *) die "unsupported OS $(uname -s); download a binary from $ACS_SERVER/#start" ;;
+  MINGW*|MSYS*|CYGWIN*) die "on Windows, run this in PowerShell instead: irm {{.PS1}} | iex" ;;
+  *) die "unsupported OS $(uname -s)" ;;
 esac
 case "$(uname -m)" in
   x86_64|amd64) arch=amd64 ;;
@@ -46,9 +50,9 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT INT TERM
 
 file="acs-$os-$arch"
-say "Downloading $file from $ACS_SERVER"
-fetch "$ACS_SERVER/download/$file" "$tmp/acs" || die "download failed"
-fetch "$ACS_SERVER/download/SHA256SUMS" "$tmp/SHA256SUMS" || die "checksum download failed"
+say "Downloading $file from $BASE"
+fetch "$BASE/$file" "$tmp/acs" || die "download failed"
+fetch "$BASE/SHA256SUMS" "$tmp/SHA256SUMS" || die "checksum download failed"
 want=$(awk -v f="$file" '$2 == f { print $1 }' "$tmp/SHA256SUMS")
 got=$(sha256 "$tmp/acs")
 [ -n "$want" ] || die "no checksum listed for $file"
@@ -60,13 +64,17 @@ mv "$tmp/acs" "$BIN_DIR/acs"
 say "Installed acs to $BIN_DIR/acs"
 
 mkdir -p "$SKILL_DIR"
-fetch "$ACS_SERVER/skill/SKILL.md" "$SKILL_DIR/SKILL.md" || die "skill download failed"
+fetch "$BASE/SKILL.md" "$SKILL_DIR/SKILL.md" || die "skill download failed"
 say "Installed the Claude Code skill to $SKILL_DIR"
 
 say ""
 case ":$PATH:" in
   *":$BIN_DIR:"*) ;;
-  *) say "Add acs to your PATH:   export PATH=\"$BIN_DIR:\$PATH\"" ;;
+  *) say "Add acs to your PATH:     export PATH=\"$BIN_DIR:\$PATH\"" ;;
 esac
-say "Point acs at this server: export ACS_SERVER=$ACS_SERVER"
-say "Then, for inbox mode:     acs init && acs register"
+if [ -n "$SERVER" ]; then
+  say "Point acs at the server: export ACS_SERVER=$SERVER"
+else
+  say "Point acs at a server:   export ACS_SERVER=https://<your server>"
+fi
+say "Then, for inbox mode:     acs setup"

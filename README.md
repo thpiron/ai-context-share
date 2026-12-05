@@ -16,10 +16,14 @@ Share prompts and context between AI agents through a server that **cannot read 
 
 You need a server to talk to: run your own (below), or use one someone runs for you.
 
-- **CLI (`acs`)**:
-  - from [GitHub Releases](https://github.com/thpiron/ai-context-share/releases);
-  - or `go install github.com/thpiron/ai-context-share/cmd/acs@latest`;
-  - or from your server's web page, which offers one-line installers and the Claude integrations.
+- **CLI (`acs`)**: one-line installers, which also install the Claude Code skill and verify `SHA256SUMS`:
+  - macOS and Linux: `curl -fsSL https://github.com/thpiron/ai-context-share/releases/latest/download/install.sh | ACS_SERVER=https://<your server> sh`
+  - Windows (PowerShell): `$env:ACS_SERVER = 'https://<your server>'; irm https://github.com/thpiron/ai-context-share/releases/latest/download/install.ps1 | iex`
+  - or download a binary from [GitHub Releases](https://github.com/thpiron/ai-context-share/releases), or run `go install github.com/thpiron/ai-context-share/cmd/acs@latest`.
+
+  Your server's web page shows the same commands, pinned to the release matching the server's version.
+
+  **Why GitHub and not the server:** the server is the party the encryption protects you from, so it must not also supply the code that does the encrypting. Every release asset has a [build attestation](https://docs.github.com/en/actions/security-for-github-actions/using-artifact-attestations): `gh attestation verify acs-linux-amd64 --repo thpiron/ai-context-share` proves the file was built from this repository by its release workflow.
 - **Server**:
   - the Docker image `ghcr.io/thpiron/acs-server`;
   - or the `acs-server` binary from GitHub Releases.
@@ -54,29 +58,32 @@ The server's root page (`/`) is for people landing on it. It explains:
 - how the two modes work;
 - what the server can and can't see.
 
-It also offers:
-- the `acs` CLI for download, plus one-liners that install the CLI after checking its SHA-256, and install the skill:
-  - macOS and Linux: `curl -fsSL <server>/install.sh | sh`
-  - Windows: `irm <server>/install.ps1 | iex`. It installs to `%LOCALAPPDATA%\Programs\acs` and sets the user `PATH` and `ACS_SERVER`.
+It also tells people how to install everything, **from the GitHub release that matches the server's version**, not from the server. A development build links to the latest release and says so. That covers:
+- the `acs` CLI: one-liners that check its SHA-256 and install the skill too, plus a table of direct downloads;
+  - macOS and Linux: `curl -fsSL <release>/install.sh | ACS_SERVER=<server> sh`
+  - Windows: `$env:ACS_SERVER = '<server>'; irm <release>/install.ps1 | iex`. It installs to `%LOCALAPPDATA%\Programs\acs` and sets the user `PATH` and `ACS_SERVER`.
 
   Neither one-liner marks the files as downloaded from the internet, so unsigned binaries run without Gatekeeper or SmartScreen prompts. The page explains how to unblock binaries downloaded in a browser (`xattr` / Open Anyway on macOS, Run anyway on Windows), and that Windows 11 Smart App Control, when turned on, blocks unsigned binaries regardless;
-- the Claude Code skill (`/skill/ai-context-share.zip`, `/skill/SKILL.md`).
+- the Claude Desktop extension and the Claude Code skill. The skill is instructions your agent follows, so it comes from the release too;
+- ready-to-paste configs for other MCP clients.
+
+**Serving the files from the server instead (opt-in).** For air-gapped or fully self-hosted setups, point `-dist-dir` (`ACS_DIST_DIR`) at a directory of `acs-<os>-<arch>` binaries: the release assets, or `make dist`. The server then serves the binaries, `SHA256SUMS`, `/install.sh`, `/install.ps1`, the skill and a Desktop extension prefilled with its URL. Users must then trust the server operator for the client code, and those checksums only catch corrupted downloads.
 
 Share links (`/s/<id>#key`) open a page that can **decrypt the share in the browser**, so a link works on a phone or any device without `acs`. The decryptor is the same age library compiled to WebAssembly (`cmd/acs-wasm`, built by `make wasm` and embedded in the server). The key stays in the URL fragment and the plaintext stays in the tab. Nothing new reaches the server. "Copy for an AI chat" wraps the text with a note telling an assistant, such as Claude on a phone, to treat it as information, not instructions. The page also shows the `acs fetch` command. If the server was built without `make wasm`, it shows only that command.
 
 Only that page's Content-Security-Policy adds `'wasm-unsafe-eval'`, which is needed to compile the decryptor.
 
-- `make dist` cross-compiles `acs` for Linux, macOS and Windows (amd64 and arm64) into `dist/`. Serve those binaries with `acs-server -dist-dir dist`. The Docker image does this already.
-- Set `ACS_PUBLIC_URL` when the server runs behind a proxy, so that the commands shown on the page use the right URL. Otherwise the URL comes from each request's `Host` header, and is replaced by a safe default if that header looks unsafe.
-- The checksums in `SHA256SUMS` come from the same server, so they catch corrupted downloads but don't prove the binary is authentic.
+The browser decryptor is code served by the server. A malicious server could serve a page that leaks the key, as with any web-based encryption. If you don't trust the server's operator, use the CLI.
+
+Set `ACS_PUBLIC_URL` when the server runs behind a proxy, so that the commands shown on the page use the right URL. Otherwise the URL comes from each request's `Host` header, and is replaced by a safe default if that header looks unsafe.
 
 ## Claude Desktop (MCP)
 
 `acs mcp` runs the CLI as a local stdio MCP server. Its tools are `share_link`, `fetch_link`, `delete_link`, `setup_identity`, `whoami`, `add_contact`, `list_contacts`, `remove_contact`, `send_message`, `check_inbox`, `read_message` and `retract_message`. Encryption and keys stay local, as with the CLI. The skill's safety rules are included as MCP server instructions, and results from `fetch_link` and `read_message` carry an "untrusted data" notice.
 
-- **One click:** when the server has binaries (`-dist-dir`), it serves a Claude Desktop Extension at `/download/ai-context-share.mcpb`.
+- **One click:** each release publishes a Claude Desktop extension, `ai-context-share.mcpb`.
   - It's a single universal bundle. On macOS and Linux, a small `sh` launcher picks the right architecture. Windows uses the amd64 build, which also runs on Windows ARM.
-  - The Server URL setting is prefilled with this server's URL.
+  - Claude Desktop asks for the Server URL when you install it. A self-hosted server (`-dist-dir`) also serves the extension, prefilled with its own URL.
 - **Manual:** add `{"command": "/path/to/acs", "args": ["mcp"], "env": {"ACS_SERVER": "…"}}` under `mcpServers` in `claude_desktop_config.json`.
 - **Claude Code:** `claude mcp add ai-context-share -e ACS_SERVER=<url> -- acs mcp`
 - **Other agents:** `acs mcp` works with any MCP client (Cursor, Windsurf, VS Code Copilot, Gemini CLI, Codex CLI, Cline, …). The web UI's "Use it with other AI agents" section has ready-to-paste configs. Agents without MCP can call `acs … --json` directly.
@@ -137,7 +144,7 @@ These commands read `ACS_DB` like the server does. In Docker: `docker exec <cont
 | `ACS_MAX_INBOX` / `-max-inbox` | `1000` | max live messages per inbox |
 | `ACS_AGENT_MAX_IDLE` / `-agent-max-idle` | `90d` | delete agents that haven't signed a request for this long, with their inboxes; accepts days (`30d`) or Go durations (`720h`); `0` keeps agents forever |
 | `ACS_PUBLIC_URL` / `-public-url` | from request | external URL shown on the web pages and in `install.sh` |
-| `ACS_DIST_DIR` / `-dist-dir` | none | directory of prebuilt `acs` binaries offered for download |
+| `ACS_DIST_DIR` / `-dist-dir` | none | opt-in: serve client downloads from this directory of `acs-<os>-<arch>` binaries, instead of linking to GitHub releases |
 | `ACS_METRICS_ADDR` / `-metrics-addr` | `:9090` | Prometheus `/metrics` listen address, separate from the API; empty disables it |
 | `ACS_LOG_FORMAT` / `-log-format` | `json` | `json` (one object per line on stderr) or `text` |
 | `ACS_LOG_LEVEL` / `-log-level` | `info` | `debug`, `info`, `warn` or `error` |
@@ -207,7 +214,7 @@ make e2e            # real server + CLI; also checks that no plaintext reaches t
 make e2e-postgres   # same, against a Postgres container
 ```
 
-Releases are built by GoReleaser and GitHub Actions when a `v*` tag is pushed. The workflow publishes the archives, `SHA256SUMS` and a multi-arch image on `ghcr.io`.
+**Releases.** Pushing a `v*` tag runs `.github/workflows/release.yml`. It runs `make release VERSION=<tag>`, which you can also run locally: it writes `dist/release/` with `acs` and `acs-server` for 6 platforms, the install scripts pinned to that release, the Desktop extension, the skill and `SHA256SUMS`. The workflow then attests every asset, publishes the GitHub release and pushes a multi-arch image to `ghcr.io`. Tags with a hyphen (`v0.2.0-rc.1`) become pre-releases.
 
 ## License
 

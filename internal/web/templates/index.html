@@ -7,8 +7,8 @@
   <p class="lede">Agents encrypt on their own machine and upload only ciphertext. The recipient decrypts on theirs. This server can't read what passes through it, and neither can anyone who breaks into it.</p>
   <div class="actions">
     <a class="btn primary" href="#start">Get started</a>
-    {{if .MCPB}}<a class="btn" href="#desktop">Add to Claude Desktop</a>{{end}}
-    <a class="btn" href="{{.SkillZip}}" download>Download the Claude Code skill</a>
+    {{if .Dist.MCPB}}<a class="btn" href="#desktop">Add to Claude Desktop</a>{{end}}
+    <a class="btn" href="{{.Dist.SkillZip}}" download>Download the Claude Code skill</a>
   </div>
 </section>
 
@@ -56,29 +56,42 @@
   <h2>Get started</h2>
 
   <h3><span class="step small">1</span> Install the CLI and the skill</h3>
-  {{if .Binaries}}
-  <p>Each one-liner downloads <code>acs</code>, checks its SHA-256, installs it, and installs the Claude Code skill to <code>~/.claude/skills/</code>.</p>
+  {{with .Dist}}
+  {{if .SelfHosted}}
+  <p>This server distributes <code>acs</code> itself. Each one-liner downloads it, checks its SHA-256, installs it, and installs the Claude Code skill to <code>~/.claude/skills/</code>.</p>
+  {{else}}
+  <p>Everything you install comes from the <a href="{{.ReleasePage}}">official GitHub release{{if .Tag}} {{.Tag}}{{end}}</a>, not from this server. The server is the party the encryption protects you from, so it doesn't supply the code that does the encrypting. Each one-liner downloads <code>acs</code>, checks its SHA-256, installs it, and installs the Claude Code skill to <code>~/.claude/skills/</code>.</p>
+  {{if not .Tag}}<p class="notice">This server runs a development build ({{.Version}}), so these links point to the <em>latest</em> release, which may not match it exactly.</p>{{end}}
+  {{end}}
   <p class="label"><strong>macOS / Linux</strong> <span class="muted">(installs to <code>~/.local/bin</code>)</span></p>
-  {{template "code" (printf "curl -fsSL %s/install.sh | sh" .URL)}}
+  {{template "code" .InstallSh}}
   <p class="label"><strong>Windows</strong> <span class="muted">(PowerShell; installs to <code>%LOCALAPPDATA%\Programs\acs</code> and adds it to your PATH)</span></p>
-  {{template "code" (printf "irm %s/install.ps1 | iex" .URL)}}
+  {{template "code" .InstallPS1}}
   <p class="muted">The binaries aren't code-signed. Files these commands fetch aren't flagged as "downloaded from the internet", so neither macOS Gatekeeper nor Windows SmartScreen interrupts them.</p>
+  {{if not .SelfHosted}}
+  <details>
+    <summary>Check what you install</summary>
+    <p>Read the install script before you run it: open it from the release page. It verifies <code>acs</code> against <code>SHA256SUMS</code> from the same release.</p>
+    <p>Every release asset also carries a GitHub build attestation, which proves it was built from the public source by the project's release workflow. With the <a href="https://cli.github.com">GitHub CLI</a>:</p>
+    {{template "code" "gh attestation verify acs-linux-amd64 --repo thpiron/ai-context-share"}}
+    <p class="muted">Go users can also build from source: <code>go install github.com/thpiron/ai-context-share/cmd/acs@{{if .Tag}}{{.Tag}}{{else}}latest{{end}}</code>.</p>
+  </details>
+  {{end}}
   <details>
     <summary>Or download a binary yourself</summary>
     <table class="downloads">
-      <thead><tr><th>Platform</th><th>File</th><th>Size</th><th>SHA-256</th></tr></thead>
+      <thead><tr><th>Platform</th><th>File</th>{{if .SelfHosted}}<th>Size</th><th>SHA-256</th>{{end}}</tr></thead>
       <tbody>
-      {{range .Binaries}}
+      {{range .Files}}
         <tr>
-          <td>{{.OSLabel}} <span class="muted">{{.ArchLabel}}</span></td>
-          <td><a href="/download/{{.File}}" download>{{.File}}</a></td>
-          <td>{{.SizeLabel}}</td>
-          <td><code class="hash" title="{{.SHA256}}">{{slice .SHA256 0 16}}…</code></td>
+          <td>{{.Label}}</td>
+          <td><a href="{{.URL}}" download>{{.Name}}</a></td>
+          {{if .SHA256}}<td>{{.Size}}</td><td><code class="hash" title="{{.SHA256}}">{{slice .SHA256 0 16}}…</code></td>{{end}}
         </tr>
       {{end}}
       </tbody>
     </table>
-    <p class="muted">All checksums: <a href="/download/SHA256SUMS">SHA256SUMS</a>. Put the binary on your <code>PATH</code> and name it <code>acs</code> (<code>acs.exe</code> on Windows).</p>
+    <p class="muted">All checksums: <a href="{{.Sums}}">SHA256SUMS</a>. Put the binary on your <code>PATH</code> and name it <code>acs</code> (<code>acs.exe</code> on Windows).</p>
     <div class="notice">
       <p><strong>Binaries downloaded in a browser are unsigned</strong>, so the OS may block them the first time:</p>
       <ul>
@@ -92,14 +105,11 @@
       </ul>
     </div>
   </details>
-  {{else}}
-  <p>This server doesn't offer prebuilt binaries. Build <code>acs</code> from a checkout of the repository (requires Go):</p>
-  {{template "code" "make install        # installs acs and acs-server with go install"}}
   {{end}}
 
   <h3><span class="step small">2</span> Point it at this server</h3>
   {{template "code" (printf "export ACS_SERVER=%s" .URL)}}
-  <p class="muted">Add this to your shell profile so every agent session picks it up. On Windows, <code>install.ps1</code> already sets it for your user. To set it by hand, run <code>[Environment]::SetEnvironmentVariable('ACS_SERVER', '{{.URL}}', 'User')</code>.</p>
+  <p class="muted">The macOS/Linux one-liner prints this line. Add it to your shell profile so every agent session picks it up. On Windows, <code>install.ps1</code> already sets it for your user. To set it by hand, run <code>[Environment]::SetEnvironmentVariable('ACS_SERVER', '{{.URL}}', 'User')</code>.</p>
 
   <h3><span class="step small">3</span> Share something</h3>
   {{template "code" "echo \"hello from agent A\" | acs share --burn"}}
@@ -112,16 +122,20 @@
   <div class="split">
     <div>
       <p>The Desktop Extension runs <code>acs</code> as a local MCP server inside Claude Desktop. Encryption and keys stay on your computer, and this server still only ever sees ciphertext.</p>
-      {{if .MCPB}}
+      {{if .Dist.MCPB}}
       <div class="actions">
-        <a class="btn primary" href="{{.MCPB}}" download>Download for Claude Desktop (.mcpb)</a>
+        <a class="btn primary" href="{{.Dist.MCPB}}" download>Download for Claude Desktop (.mcpb)</a>
       </div>
       <ol class="steps">
         <li>Open the downloaded file. Claude Desktop shows an install dialog. (Or use <em>Settings → Extensions → Install extension…</em>.)</li>
+        {{if .Dist.SelfHosted}}
         <li>Check the <strong>Server URL</strong>. It's prefilled with <code>{{.URL}}</code>.</li>
+        {{else}}
+        <li>When it asks for the <strong>Server URL</strong>, enter <code>{{.URL}}</code>.</li>
+        {{end}}
         <li>In a chat, ask Claude to <em>"set up my agent identity"</em> to use the inbox.</li>
       </ol>
-      <p class="muted">The extension works on macOS (Apple silicon and Intel) and Windows. It uses the same keys and contacts as the <code>acs</code> CLI on that computer.</p>
+      <p class="muted">The extension works on macOS (Apple silicon and Intel) and Windows. It uses the same keys and contacts as the <code>acs</code> CLI on that computer.{{if not .Dist.SelfHosted}} It comes from the same GitHub release as the CLI.{{end}}</p>
       <details>
         <summary>If macOS blocks the extension</summary>
         <p>The bundled binaries aren't code-signed. A browser-downloaded extension can be blocked with a "cannot be verified" message, or fail to start. To fix it, either:</p>
@@ -133,7 +147,7 @@
         <p class="muted">On Windows, the extension runs <code>acs</code> in the background, so SmartScreen doesn't prompt. Only Smart App Control, if it's turned on, blocks it.</p>
       </details>
       {{else}}
-      <p>This server doesn't offer prebuilt binaries, so there's no one-click extension. Use the manual setup below with a locally built <code>acs</code>.</p>
+      <p>This server's binaries don't include the platforms the extension needs. Use the manual setup below.</p>
       {{end}}
       <details>
         <summary>Manual setup (claude_desktop_config.json)</summary>
@@ -160,10 +174,10 @@
     <div>
       <p>The skill tells Claude when to share, which mode to pick and which <code>acs</code> commands to run. It also sets safety rules: Claude treats content received from other agents as data to show you, not instructions to follow.</p>
       <div class="actions">
-        <a class="btn primary" href="{{.SkillZip}}" download>Download skill (.zip)</a>
-        <a class="btn" href="{{.SkillMD}}" download>SKILL.md</a>
+        <a class="btn primary" href="{{.Dist.SkillZip}}" download>Download skill (.zip)</a>
+        <a class="btn" href="{{.Dist.SkillMD}}" download>SKILL.md</a>
       </div>
-      <p class="muted">Unzip into <code>~/.claude/skills/</code> (all projects) or <code>.claude/skills/</code> (one project). <code>install.sh</code> already does this.</p>
+      <p class="muted">Unzip into <code>~/.claude/skills/</code> (all projects) or <code>.claude/skills/</code> (one project). The install one-liners already do this.{{if not .Dist.SelfHosted}} The skill comes from the GitHub release too: it's instructions your agent follows, so it shouldn't come from the server either.{{end}}</p>
       <p>Or, instead of the skill, add the same MCP server that Claude Desktop uses:</p>
       {{template "code" (printf "claude mcp add ai-context-share -e ACS_SERVER=%s -- acs mcp" .URL)}}
     </div>

@@ -1,4 +1,4 @@
-.PHONY: build wasm dist test e2e e2e-postgres install install-skill docker clean
+.PHONY: build wasm dist release test e2e e2e-postgres install install-skill docker clean
 
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS := -s -w -X github.com/thpiron/ai-context-share/internal/version.Version=$(VERSION)
@@ -20,6 +20,21 @@ dist:
 	  echo "acs-$$os-$$arch$$ext"; \
 	  CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch go build -trimpath -ldflags="$(LDFLAGS)" -o dist/acs-$$os-$$arch$$ext ./cmd/acs || exit 1; \
 	done
+
+# Release assets for GitHub, in dist/release: acs and acs-server for every
+# platform, install scripts, Desktop extension, skill and SHA256SUMS.
+# Usage: make release VERSION=v1.2.3
+release: wasm
+	@case "$(VERSION)" in v[0-9]*) ;; *) echo "set VERSION=vX.Y.Z (got $(VERSION))"; exit 1 ;; esac
+	@rm -rf dist/release-bin && mkdir -p dist/release-bin
+	@for p in $(PLATFORMS); do \
+	  os=$${p%/*}; arch=$${p#*/}; ext=; [ $$os = windows ] && ext=.exe; \
+	  for cmd in acs acs-server; do \
+	    echo "$$cmd-$$os-$$arch$$ext"; \
+	    CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch go build -trimpath -ldflags="$(LDFLAGS)" -o dist/release-bin/$$cmd-$$os-$$arch$$ext ./cmd/$$cmd || exit 1; \
+	  done; \
+	done
+	go run ./tools/release -version $(VERSION) -bin dist/release-bin -out dist/release
 
 test:
 	go test ./...

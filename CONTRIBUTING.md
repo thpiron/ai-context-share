@@ -13,11 +13,12 @@ make build          # browser decryptor (make wasm), then bin/acs and bin/acs-se
 make test           # unit tests, SQLite
 make e2e            # real server + real CLI; also checks that no plaintext reaches the database, logs or metrics
 make e2e-postgres   # store tests and e2e against a throwaway Postgres container
-make dist           # cross-compile acs for 6 platforms into dist/
+make dist           # cross-compile acs for 6 platforms into dist/ (for acs-server -dist-dir)
+make release VERSION=v0.0.0-test   # everything a GitHub release publishes, in dist/release/
 make docker         # build the image
 ```
 
-Run a local server with downloads and metrics:
+Run a local server that serves the downloads itself, with metrics:
 
 ```bash
 make build dist
@@ -35,7 +36,9 @@ make build dist
 | `internal/sigauth` | `ACS-Sig` request signatures |
 | `internal/server` | HTTP API, which only ever handles ciphertext |
 | `internal/store` | SQLite and Postgres storage |
-| `internal/web` | web pages, install scripts, downloads |
+| `internal/web` | web pages; links to release downloads, or serves them with `-dist-dir` |
+| `internal/installer` | install script templates, GitHub release URLs |
+| `tools/release` | assembles release assets (`make release`) |
 | `internal/mcpserver`, `internal/mcpb` | MCP tools and the Claude Desktop extension |
 | `skill/` | the Claude Code skill |
 | `docs/PROTOCOL.md` | wire format, for other clients |

@@ -5,25 +5,42 @@ on:
     tags: ["v*"]
 
 permissions:
-  contents: write   # GitHub Release
-  packages: write   # ghcr.io image
+  contents: write      # GitHub Release
+  packages: write      # ghcr.io image
+  id-token: write      # build attestations
+  attestations: write
 
 jobs:
-  binaries:
+  assets:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-      - uses: goreleaser/goreleaser-action@v6
+      - name: Build release assets
+        run: make release VERSION="$GITHUB_REF_NAME"
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v2
         with:
-          version: "~> v2"
-          args: release --clean
+          subject-path: dist/release/*
+      - name: Publish the release
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          base="https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME"
+          {
+            printf 'Install `acs` on macOS or Linux:\n\n'
+            printf '    curl -fsSL %s/install.sh | ACS_SERVER=https://<your server> sh\n\n' "$base"
+            printf 'On Windows (PowerShell):\n\n'
+            printf "    \$env:ACS_SERVER = 'https://<your server>'; irm %s/install.ps1 | iex\n\n" "$base"
+            printf 'Server image: `ghcr.io/%s/acs-server:%s`\n\n' "$GITHUB_REPOSITORY_OWNER" "${GITHUB_REF_NAME#v}"
+            printf 'Every asset has a build attestation: `gh attestation verify <file> --repo %s`. ' "$GITHUB_REPOSITORY"
+            printf 'The binaries are not code-signed; see the README for macOS and Windows.\n'
+          } > notes.md
+          flags=(--verify-tag --generate-notes --title "$GITHUB_REF_NAME" --notes-file notes.md)
+          if [[ "$GITHUB_REF_NAME" == *-* ]]; then flags+=(--prerelease); fi
+          gh release create "$GITHUB_REF_NAME" "${flags[@]}" dist/release/*
 
   image:
     runs-on: ubuntu-latest

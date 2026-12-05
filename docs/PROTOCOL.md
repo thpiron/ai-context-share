@@ -194,3 +194,4 @@ These files aren't part of the wire protocol. They're documented so that other t
 - Anyone who holds a full link can read the share.
 - A recipient can show the plaintext it received to anyone. It can't make a third party's client accept the message as addressed to that third party.
 - There is no forward secrecy: an agent whose age key leaks exposes every message that was encrypted to it and is still stored.
+- **Code delivery.** These guarantees hold for clients the server doesn't control. The share page's in-browser decryptor is served by the server, so a malicious server could replace it. That's why the web pages send users to GitHub releases for the CLI, the skill and the Desktop extension, which carry build attestations. A server that opts in to serving those files itself (`-dist-dir`) must be trusted for them.

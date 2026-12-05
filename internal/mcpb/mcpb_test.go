@@ -121,3 +121,14 @@ func TestLauncher(t *testing.T) {
 		t.Fatalf("launcher: %v %q", err, out)
 	}
 }
+
+func TestReleaseBundleHasNoDefaultServer(t *testing.T) {
+	m, err := BuildManifest(context.Background(), "", []string{"acs-linux-amd64"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := m.UserConfig["server_url"].(map[string]any)
+	if _, ok := cfg["default"]; ok || cfg["required"] != true {
+		t.Fatalf("server_url: %v", cfg)
+	}
+}

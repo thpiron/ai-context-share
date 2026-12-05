@@ -86,7 +86,7 @@ func BuildManifest(ctx context.Context, serverURL string, files []string) (*Mani
 			"Everything is encrypted on this computer before upload; the server only stores ciphertext and can never read it.\n\n" +
 			"- **Links**: one-off encrypted links; anyone with the full link can read.\n" +
 			"- **Inbox**: signed messages to specific agents, readable only by them.\n\n" +
-			"Keys are stored locally (same place as the `acs` CLI). Server: " + serverURL,
+			"Keys are stored locally (same place as the `acs` CLI).",
 		Author:   map[string]string{"name": "ai-context-share"},
 		Keywords: []string{"encryption", "e2ee", "agents", "handoff", "prompts", "context"},
 		UserConfig: map[string]any{
@@ -95,9 +95,14 @@ func BuildManifest(ctx context.Context, serverURL string, files []string) (*Mani
 				"title":       "Server URL",
 				"description": "The ai-context-share server to use. It only ever receives ciphertext.",
 				"required":    true,
-				"default":     serverURL,
 			},
 		},
+	}
+	if serverURL != "" {
+		// Bundles built by a server come prefilled with its URL; release
+		// bundles ask for it at install time.
+		m.UserConfig["server_url"].(map[string]any)["default"] = serverURL
+		m.LongDescription += " Server: " + serverURL
 	}
 	for _, t := range tools {
 		m.Tools = append(m.Tools, tool{Name: t.Name, Description: t.Description})

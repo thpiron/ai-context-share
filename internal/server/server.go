@@ -86,7 +86,7 @@ func (s *Server) Router(extra ...func(*gin.Engine)) *gin.Engine {
 	r := gin.New()
 	// observe wraps recovery so a recovered panic is still counted and logged.
 	r.Use(s.observe(), s.recovery(), securityHeaders)
-	r.GET("/healthz", func(c *gin.Context) { c.JSON(http.StatusOK, gin.H{"ok": true}) })
+	r.GET("/healthz", func(c *gin.Context) { c.JSON(http.StatusOK, gin.H{"ok": true, "version": version.Version}) })
 	for _, mount := range extra {
 		mount(r)
 	}

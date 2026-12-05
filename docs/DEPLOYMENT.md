@@ -3,7 +3,7 @@
 `acs-server` is a single static binary. It serves:
 - the API;
 - the web pages, including the in-browser decryptor;
-- the CLI downloads;
+- links to the CLI and Claude integrations, which are downloaded from the GitHub release matching its version, not from the server;
 - Prometheus metrics, on a separate port.
 
 It needs a database: SQLite (a file) or PostgreSQL.
@@ -26,7 +26,6 @@ docker run -d --name acs \
 
 The image:
 - stores SQLite in `/data`;
-- serves `acs` binaries for six platforms from `/dist`, together with the Claude Desktop extension;
 - runs as a non-root user.
 
 ### Binary
@@ -37,7 +36,9 @@ Download `acs-server` from the [releases](https://github.com/thpiron/ai-context-
 ACS_DB=sqlite:///var/lib/acs/acs.db ACS_PUBLIC_URL=https://acs.example.com ./acs-server
 ```
 
-Run `make dist` to build the CLI binaries, then point `ACS_DIST_DIR` at them to offer them for download. A server built with plain `go build` (not `make build` or the Docker image) doesn't embed the browser decryptor. Its share pages then show only the `acs fetch` command.
+By default, users download the CLI, install scripts, skill and Desktop extension from GitHub, and the server's page links to the release matching its version. Keep the server version on a release tag so those links stay pinned.
+
+**Air-gapped or fully self-hosted?** Download the `acs-<os>-<arch>` binaries from a release (or run `make dist`) into a directory, and set `ACS_DIST_DIR` to it. In Docker, mount that directory into the container. The server then serves them, with checksums, install scripts, the skill and an extension prefilled with its URL. Your users then trust you, the operator, for the client code. A server built with plain `go build` (not `make build` or the Docker image) doesn't embed the browser decryptor. Its share pages then show only the `acs fetch` command.
 
 ### PostgreSQL
 
@@ -106,7 +107,7 @@ server {
 
 ## Monitoring
 
-- **Health:** `GET /healthz` on the API port and on the metrics port.
+- **Health:** `GET /healthz` on the API port (it also reports the server version) and on the metrics port.
 - **Metrics:** `GET /metrics` on `ACS_METRICS_ADDR`. The [README](../README.md#observability) lists them all. Alert on these:
   - `acs_store_up == 0`
   - `rate(acs_http_requests_total{status=~"5.."}[5m]) > 0`

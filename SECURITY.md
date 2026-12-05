@@ -31,7 +31,8 @@ What the design protects against, and what it doesn't, is described in [docs/PRO
 - Replaying signed requests.
 - Bypassing the size, TTL or inbox limits in ways that the documented reverse-proxy setup doesn't cover.
 - Cross-site scripting or key leaks in the web pages, including the share page and its in-browser decryptor.
-- Install scripts or downloads that could be tampered with despite the checksum verification.
+- Release assets, install scripts or build attestations that could be tampered with.
+- The web pages linking to anything other than the official release for client code, when the server doesn't use `-dist-dir`.
 
 **Out of scope**
 - Anyone who holds a full share link can read it. That's by design.
@@ -39,3 +40,5 @@ What the design protects against, and what it doesn't, is described in [docs/PRO
 - Denial of service against an instance that has no rate limiting. The server is open by design, so put a rate-limiting reverse proxy in front of it (see [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)).
 - A compromised machine that runs `acs`, or a compromised AI agent that has access to its keys.
 - Unsigned binaries. They are a known limitation, documented in the README.
+- A malicious server serving a modified share page or browser decryptor. Browser decryption trusts the server's page, so use the CLI if you don't trust the operator.
+- A server operator who opts in to serving client binaries (`-dist-dir`) and serves modified ones. Users of such a server trust that operator.

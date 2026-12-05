@@ -8,13 +8,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/thpiron/ai-context-share/internal/version"
 	"github.com/thpiron/ai-context-share/skill"
 )
 
@@ -59,26 +59,75 @@ func TestIndex(t *testing.T) {
 	if w.Code != 200 || !strings.HasPrefix(w.Header().Get("Content-Type"), "text/html") {
 		t.Fatalf("index: %d %s", w.Code, w.Header())
 	}
-	for _, want := range []string{"export ACS_SERVER=https://acs.example.com", "/skill/ai-context-share.zip", "make install", "&lt;bob&#39;s agent id&gt;"} {
+	for _, want := range []string{"export ACS_SERVER=https://acs.example.com", "&lt;bob&#39;s agent id&gt;", "com.apple.quarantine"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("index missing %q", want)
 		}
 	}
-	if strings.Contains(body, "install.sh | sh") {
-		t.Error("install one-liner shown without binaries")
+}
+
+// By default, everything users install comes from GitHub, never the server.
+func TestDownloadsFromGitHubByDefault(t *testing.T) {
+	r, _ := newRouter(t, Config{PublicURL: "https://acs.example.com"})
+	body := get(r, "/").Body.String()
+	latest := "https://github.com/thpiron/ai-context-share/releases/latest/download"
+	for _, want := range []string{
+		"curl -fsSL " + latest + "/install.sh | ACS_SERVER=https://acs.example.com sh",
+		"$env:ACS_SERVER = &#39;https://acs.example.com&#39;; irm " + latest + "/install.ps1 | iex",
+		latest + "/acs-darwin-arm64", latest + "/acs-windows-arm64.exe", latest + "/SHA256SUMS",
+		latest + "/ai-context-share.mcpb", latest + "/ai-context-share.zip",
+		"development build", "gh attestation verify",
+		"When it asks for the <strong>Server URL</strong>, enter <code>https://acs.example.com</code>",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("index missing %q", want)
+		}
+	}
+	for _, unwanted := range []string{`href="/download/`, `href="/skill/`, "https://acs.example.com/install.sh"} {
+		if strings.Contains(body, unwanted) {
+			t.Errorf("index links the server for downloads: %q", unwanted)
+		}
+	}
+	for _, p := range []string{"/install.sh", "/install.ps1", "/skill/SKILL.md", "/skill/ai-context-share.zip", "/download/SHA256SUMS", "/download/SKILL.md", "/download/ai-context-share.mcpb"} {
+		if w := get(r, p); w.Code != 404 {
+			t.Errorf("%s served by default: %d", p, w.Code)
+		}
+	}
+	if share := get(r, "/s/x").Body.String(); !strings.Contains(share, latest+"/ai-context-share.zip") {
+		t.Error("share page skill link not on GitHub")
 	}
 }
 
-func TestIndexWithBinaries(t *testing.T) {
+// A release build pins every link to its own release.
+func TestDownloadsPinnedToServerVersion(t *testing.T) {
+	defer func(v string) { version.Version = v }(version.Version)
+	version.Version = "v1.2.3"
+	r, _ := newRouter(t, Config{PublicURL: "https://acs.example.com"})
+	body := get(r, "/").Body.String()
+	pinned := "https://github.com/thpiron/ai-context-share/releases/download/v1.2.3"
+	for _, want := range []string{pinned + "/install.sh", pinned + "/acs-linux-amd64", "releases/tag/v1.2.3", "cmd/acs@v1.2.3"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("index missing %q", want)
+		}
+	}
+	if strings.Contains(body, "releases/latest") || strings.Contains(body, "development build") {
+		t.Error("release build links to latest")
+	}
+}
+
+func TestSelfHosted(t *testing.T) {
 	r, h := newRouter(t, Config{DistDir: fakeDist(t)})
 	if n := len(h.Binaries()); n != 3 {
 		t.Fatalf("want 3 binaries (bad names and windows without .exe skipped), got %d: %+v", n, h.Binaries())
 	}
 	body := get(r, "/", "Host", "acs.local:9000").Body.String()
-	for _, want := range []string{"curl -fsSL http://acs.local:9000/install.sh | sh", "/download/acs-darwin-arm64", "macOS"} {
+	for _, want := range []string{"curl -fsSL http://acs.local:9000/install.sh | sh", "irm http://acs.local:9000/install.ps1 | iex", `href="/download/acs-darwin-arm64"`, "macOS", `href="/download/SHA256SUMS"`} {
 		if !strings.Contains(body, want) {
 			t.Errorf("index missing %q", want)
 		}
+	}
+	if strings.Contains(body, "github.com/thpiron/ai-context-share/releases") {
+		t.Error("self-hosted page links GitHub downloads")
 	}
 }
 
@@ -86,11 +135,11 @@ func TestHostHeaderInjection(t *testing.T) {
 	r, _ := newRouter(t, Config{DistDir: fakeDist(t)})
 	for _, host := range []string{"evil$(id)", "x'; rm -rf ~; '", "a b"} {
 		body := get(r, "/install.sh", "Host", host).Body.String()
-		if !strings.Contains(body, "ACS_SERVER='"+fallbackURL+"'") {
+		if !strings.Contains(body, `SERVER="${ACS_SERVER:-`+fallbackURL+`}"`) {
 			t.Errorf("host %q not replaced by fallback", host)
 		}
 	}
-	if !strings.Contains(get(r, "/install.sh", "X-Forwarded-Proto", "https", "X-Forwarded-Host", "acs.example.com").Body.String(), "ACS_SERVER='https://acs.example.com'") {
+	if !strings.Contains(get(r, "/install.sh", "X-Forwarded-Proto", "https", "X-Forwarded-Host", "acs.example.com").Body.String(), `SERVER="${ACS_SERVER:-https://acs.example.com}"`) {
 		t.Error("forwarded headers ignored")
 	}
 	if _, err := New(Config{PublicURL: "https://x.com/'$(id)"}); err == nil {
@@ -99,9 +148,11 @@ func TestHostHeaderInjection(t *testing.T) {
 }
 
 func TestSkillDownloads(t *testing.T) {
-	r, _ := newRouter(t, Config{})
-	if w := get(r, "/skill/SKILL.md"); w.Code != 200 || !bytes.Equal(w.Body.Bytes(), skill.SKILL) {
-		t.Fatalf("SKILL.md: %d", w.Code)
+	r, _ := newRouter(t, Config{DistDir: fakeDist(t)})
+	for _, p := range []string{"/skill/SKILL.md", "/download/SKILL.md"} {
+		if w := get(r, p); w.Code != 200 || !bytes.Equal(w.Body.Bytes(), skill.SKILL) {
+			t.Fatalf("%s: %d", p, w.Code)
+		}
 	}
 	w := get(r, "/skill/ai-context-share.zip")
 	zr, err := zip.NewReader(bytes.NewReader(w.Body.Bytes()), int64(w.Body.Len()))
@@ -132,51 +183,21 @@ func TestDownloads(t *testing.T) {
 			t.Errorf("%s: %d", p, w.Code)
 		}
 	}
-	r2, _ := newRouter(t, Config{})
-	if w := get(r2, "/download/SHA256SUMS"); w.Code != 404 {
-		t.Errorf("sums without binaries: %d", w.Code)
-	}
 }
 
-func TestInstallScript(t *testing.T) {
-	for name, cfg := range map[string]Config{"with": {PublicURL: "https://acs.example.com", DistDir: fakeDist(t)}, "without": {PublicURL: "https://acs.example.com"}} {
-		r, _ := newRouter(t, cfg)
-		body := get(r, "/install.sh").Body.String()
-		if !strings.Contains(body, "ACS_SERVER='https://acs.example.com'") {
-			t.Errorf("%s: missing URL", name)
-		}
-		if (name == "without") != strings.Contains(body, "does not offer prebuilt binaries") {
-			t.Errorf("%s: wrong binaries branch", name)
-		}
-		if sh, err := exec.LookPath("sh"); err == nil { // absent on some Windows machines
-			cmd := exec.Command(sh, "-n")
-			cmd.Stdin = strings.NewReader(body)
-			if out, err := cmd.CombinedOutput(); err != nil {
-				t.Errorf("%s: sh -n: %v %s", name, err, out)
-			}
-		}
-		if !strings.Contains(body, "irm $ACS_SERVER/install.ps1 | iex") {
-			t.Errorf("%s: install.sh does not point Windows shells to install.ps1", name)
-		}
-
-		ps := get(r, "/install.ps1").Body.String()
-		if !strings.Contains(ps, "$server = 'https://acs.example.com'") {
-			t.Errorf("%s: install.ps1 missing URL", name)
-		}
-		if (name == "without") != strings.Contains(ps, "does not offer prebuilt binaries") {
-			t.Errorf("%s: install.ps1 wrong binaries branch", name)
-		}
-		if pwsh, err := exec.LookPath("pwsh"); err == nil {
-			cmd := exec.Command(pwsh, "-NoProfile", "-Command",
-				"$e=$null; [void][System.Management.Automation.Language.Parser]::ParseInput([Console]::In.ReadToEnd(), [ref]$null, [ref]$e); if ($e) { $e | % { $_.ToString() }; exit 1 }")
-			cmd.Stdin = strings.NewReader(ps)
-			if out, err := cmd.CombinedOutput(); err != nil {
-				t.Errorf("%s: install.ps1 does not parse: %s", name, out)
-			}
+func TestSelfHostedInstallScripts(t *testing.T) {
+	r, _ := newRouter(t, Config{PublicURL: "https://acs.example.com", DistDir: fakeDist(t)})
+	sh := get(r, "/install.sh").Body.String()
+	for _, want := range []string{`BASE="${ACS_DOWNLOAD_BASE:-https://acs.example.com/download}"`, `SERVER="${ACS_SERVER:-https://acs.example.com}"`, "irm https://acs.example.com/install.ps1 | iex"} {
+		if !strings.Contains(sh, want) {
+			t.Errorf("install.sh missing %q", want)
 		}
 	}
-	if body := get(newRouterOnly(t, Config{DistDir: fakeDist(t)}), "/").Body.String(); !strings.Contains(body, "/install.ps1 | iex") || !strings.Contains(body, "com.apple.quarantine") {
-		t.Error("index missing Windows install or macOS quarantine note")
+	ps := get(r, "/install.ps1").Body.String()
+	for _, want := range []string{"else { 'https://acs.example.com/download' }", "else { 'https://acs.example.com' }"} {
+		if !strings.Contains(ps, want) {
+			t.Errorf("install.ps1 missing %q", want)
+		}
 	}
 }
 
@@ -231,16 +252,13 @@ func TestDesktopExtension(t *testing.T) {
 
 	r2, _ := newRouter(t, Config{})
 	if w := get(r2, "/download/ai-context-share.mcpb"); w.Code != 404 {
-		t.Errorf("mcpb without binaries: %d", w.Code)
-	}
-	if strings.Contains(get(r2, "/").Body.String(), ".mcpb") {
-		t.Error("mcpb button shown without binaries")
+		t.Errorf("mcpb served by default: %d", w.Code)
 	}
 }
 
 func TestAgentConfigs(t *testing.T) {
 	const url = "https://acs.example.com"
-	a := agentConfigs(url)
+	a := agentConfigs(url, "https://x/SKILL.md")
 	for name, js := range map[string]string{"mcpServers": a.MCPServers, "vscode": a.VSCode} {
 		var v map[string]map[string]map[string]any
 		if err := json.Unmarshal([]byte(js), &v); err != nil {
@@ -253,7 +271,7 @@ func TestAgentConfigs(t *testing.T) {
 			}
 		}
 	}
-	if !strings.Contains(a.Codex, `env = { ACS_SERVER = "`+url+`" }`) || !strings.Contains(a.AgentsMD, url+"/skill/SKILL.md") {
+	if !strings.Contains(a.Codex, `env = { ACS_SERVER = "`+url+`" }`) || !strings.Contains(a.AgentsMD, "curl -fsSL https://x/SKILL.md -o") {
 		t.Errorf("codex/agents.md snippets: %q %q", a.Codex, a.AgentsMD)
 	}
 

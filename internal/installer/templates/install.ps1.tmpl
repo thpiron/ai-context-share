@@ -1,18 +1,22 @@
 # Installs the ai-context-share CLI (acs) and its Claude Code skill on Windows.
-# Usage (PowerShell):  irm {{.URL}}/install.ps1 | iex
+# Source: {{.Source}}
+# Usage (PowerShell):
+#   $env:ACS_SERVER = 'https://<your server>'; irm {{.PS1}} | iex
 #
-#   $env:ACS_BIN_DIR    where to put acs.exe   (default: %LOCALAPPDATA%\Programs\acs)
-#   $env:ACS_SKILL_DIR  where to put the skill (default: ~\.claude\skills\ai-context-share)
+#   $env:ACS_SERVER         the ai-context-share server to use{{if .Server}} (default: {{.Server}}){{end}}
+#   $env:ACS_BIN_DIR        where to put acs.exe   (default: %LOCALAPPDATA%\Programs\acs)
+#   $env:ACS_SKILL_DIR      where to put the skill (default: ~\.claude\skills\ai-context-share)
+#   $env:ACS_DOWNLOAD_BASE  where to download from (default: {{.Base}})
 #
-# Files fetched with Invoke-WebRequest are not marked as "downloaded from the
-# internet", so running acs from a terminal does not trigger SmartScreen.
+# The binary is checked against SHA256SUMS from the same place before it is
+# installed. Files fetched with Invoke-WebRequest are not marked as
+# "downloaded from the internet", so running acs from a terminal does not
+# trigger SmartScreen.
 & {
   $ErrorActionPreference = 'Stop'
   $ProgressPreference = 'SilentlyContinue'
-  $server = '{{.URL}}'
-{{- if not .Binaries}}
-  throw "acs install: this server does not offer prebuilt binaries; build acs from source (make install) and copy the skill from $server/skill/SKILL.md"
-{{- end}}
+  $base = if ($env:ACS_DOWNLOAD_BASE) { $env:ACS_DOWNLOAD_BASE } else { '{{.Base}}' }
+  $server = if ($env:ACS_SERVER) { $env:ACS_SERVER } else { '{{.Server}}' }
 
   $binDir = if ($env:ACS_BIN_DIR) { $env:ACS_BIN_DIR } else { Join-Path $env:LOCALAPPDATA 'Programs\acs' }
   $skillDir = if ($env:ACS_SKILL_DIR) { $env:ACS_SKILL_DIR } else { Join-Path $HOME '.claude\skills\ai-context-share' }
@@ -22,10 +26,10 @@
   $arch = switch ($cpu) {
     'AMD64' { 'amd64' }
     'ARM64' { 'arm64' }
-    default { throw "acs install: unsupported CPU '$cpu'; download a binary from $server/#start" }
+    default { throw "acs install: unsupported CPU '$cpu'" }
   }
 
-  $sums = (Invoke-WebRequest -UseBasicParsing "$server/download/SHA256SUMS").Content
+  $sums = (Invoke-WebRequest -UseBasicParsing "$base/SHA256SUMS").Content
   if ($sums -is [byte[]]) { $sums = [Text.Encoding]::UTF8.GetString($sums) }
   function Get-Sum([string]$name) {
     foreach ($line in ($sums -split "`n")) {
@@ -42,14 +46,14 @@
     $file = 'acs-windows-amd64.exe'
     $want = Get-Sum $file
   }
-  if (-not $want) { throw "acs install: this server has no Windows build ($file)" }
+  if (-not $want) { throw "acs install: no Windows build ($file) at $base" }
 
   $tmp = Join-Path ([IO.Path]::GetTempPath()) ('acs-' + [guid]::NewGuid())
   New-Item -ItemType Directory -Path $tmp | Out-Null
   try {
-    Write-Host "Downloading $file from $server"
+    Write-Host "Downloading $file from $base"
     $exe = Join-Path $tmp 'acs.exe'
-    Invoke-WebRequest -UseBasicParsing "$server/download/$file" -OutFile $exe
+    Invoke-WebRequest -UseBasicParsing "$base/$file" -OutFile $exe
     $got = (Get-FileHash -Algorithm SHA256 -Path $exe).Hash.ToLower()
     if ($got -ne $want) { throw "acs install: checksum mismatch for $file" }
 
@@ -58,7 +62,7 @@
     Write-Host "Installed acs to $(Join-Path $binDir 'acs.exe')"
 
     New-Item -ItemType Directory -Force -Path $skillDir | Out-Null
-    Invoke-WebRequest -UseBasicParsing "$server/skill/SKILL.md" -OutFile (Join-Path $skillDir 'SKILL.md')
+    Invoke-WebRequest -UseBasicParsing "$base/SKILL.md" -OutFile (Join-Path $skillDir 'SKILL.md')
     Write-Host "Installed the Claude Code skill to $skillDir"
   } finally {
     Remove-Item -Recurse -Force -Path $tmp -ErrorAction SilentlyContinue
@@ -72,11 +76,15 @@
     Write-Host "Added $binDir to your user PATH"
   }
   if (-not (($env:Path -split ';') -contains $binDir)) { $env:Path = "$env:Path;$binDir" }
-  if (-not [Environment]::GetEnvironmentVariable('ACS_SERVER', 'User')) {
-    [Environment]::SetEnvironmentVariable('ACS_SERVER', $server, 'User')
-    Write-Host "Set ACS_SERVER=$server for your user"
+  if ($server) {
+    if (-not [Environment]::GetEnvironmentVariable('ACS_SERVER', 'User')) {
+      [Environment]::SetEnvironmentVariable('ACS_SERVER', $server, 'User')
+      Write-Host "Set ACS_SERVER=$server for your user"
+    }
+    $env:ACS_SERVER = $server
+  } else {
+    Write-Host "Set your server: [Environment]::SetEnvironmentVariable('ACS_SERVER', 'https://<your server>', 'User')"
   }
-  $env:ACS_SERVER = $server
 
   Write-Host ''
   Write-Host 'Done. Open a new terminal, then for inbox mode run:  acs setup'

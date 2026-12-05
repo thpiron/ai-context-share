@@ -1,9 +1,14 @@
-// Package web serves the human-facing pages: an explainer, the share-link
-// landing page, CLI binaries, the install script and the Claude Code skill.
+// Package web serves the human-facing pages: an explainer and the share-link
+// landing page with its in-browser decryptor.
+//
+// By default, the pages send people to the GitHub release that matches this
+// server's version for everything they install (CLI, install scripts, skill,
+// Desktop extension), so a server never supplies the client code that is
+// supposed to protect against it. With Config.DistDir set, the server serves
+// those files itself instead (air-gapped or fully self-hosted setups).
 package web
 
 import (
-	"archive/zip"
 	"bytes"
 	"compress/gzip"
 	"crypto/sha256"
@@ -23,12 +28,13 @@ import (
 	"sort"
 	"strings"
 	"sync"
-	texttemplate "text/template"
 	"time"
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/thpiron/ai-context-share/internal/installer"
 	"github.com/thpiron/ai-context-share/internal/mcpb"
+	"github.com/thpiron/ai-context-share/internal/version"
 	"github.com/thpiron/ai-context-share/skill"
 )
 
@@ -45,8 +51,9 @@ type Config struct {
 	// PublicURL is the server's external base URL. If empty it is derived
 	// from each request.
 	PublicURL string
-	// DistDir holds prebuilt acs binaries named acs-<os>-<arch>[.exe].
-	// Empty disables downloads.
+	// DistDir holds prebuilt acs binaries named acs-<os>-<arch>[.exe]. When
+	// set, the server serves them, with install scripts, the skill and the
+	// Desktop extension. Empty (the default) points users to GitHub releases.
 	DistDir string
 	// OnDownload, if set, is called with the file name of each successful
 	// download (a fixed set of names: binaries, checksums, extension, skill,
@@ -78,7 +85,6 @@ var binaryName = regexp.MustCompile(`^acs-(linux|darwin|windows)-(amd64|arm64)(\
 type Handler struct {
 	cfg      Config
 	pages    *htmltemplate.Template
-	install  *texttemplate.Template
 	skillZip []byte
 	binaries []Binary
 	sums     []byte
@@ -105,10 +111,7 @@ func New(cfg Config) (*Handler, error) {
 	if h.pages, err = htmltemplate.ParseFS(assets, "templates/*.html"); err != nil {
 		return nil, err
 	}
-	if h.install, err = texttemplate.ParseFS(assets, "templates/install.*.tmpl"); err != nil {
-		return nil, err
-	}
-	if h.skillZip, err = buildSkillZip(); err != nil {
+	if h.skillZip, err = skill.Zip(time.Now()); err != nil {
 		return nil, err
 	}
 	if err := h.loadWasm(); err != nil {
@@ -138,22 +141,6 @@ func (h *Handler) loadWasm() error {
 	}
 	h.wasm, h.wasmGz, h.wasmExec = bin, buf.Bytes(), exec
 	return nil
-}
-
-func buildSkillZip() ([]byte, error) {
-	var buf bytes.Buffer
-	zw := zip.NewWriter(&buf)
-	w, err := zw.CreateHeader(&zip.FileHeader{Name: skill.Name + "/SKILL.md", Method: zip.Deflate, Modified: time.Now()})
-	if err != nil {
-		return nil, err
-	}
-	if _, err := w.Write(skill.SKILL); err != nil {
-		return nil, err
-	}
-	if err := zw.Close(); err != nil {
-		return nil, err
-	}
-	return buf.Bytes(), nil
 }
 
 func (h *Handler) scanDist() error {
@@ -202,11 +189,13 @@ func (h *Handler) Register(r *gin.Engine) {
 	r.StaticFS("/static", http.FS(static))
 	r.GET("/", h.index)
 	r.GET("/s/:id", h.sharePage)
-	r.GET("/skill/SKILL.md", h.skillMD)
-	r.GET("/skill/"+skill.Name+".zip", h.skillZipHandler)
-	r.GET("/install.sh", h.installScript("install.sh.tmpl", "text/x-shellscript; charset=utf-8"))
-	r.GET("/install.ps1", h.installScript("install.ps1.tmpl", "text/plain; charset=utf-8"))
-	r.GET("/download/:file", h.download)
+	if h.selfHosted() {
+		r.GET("/skill/SKILL.md", h.skillMD)
+		r.GET("/skill/"+skill.ZipName, h.skillZipHandler)
+		r.GET("/install.sh", h.installScript("install.sh", "text/x-shellscript; charset=utf-8"))
+		r.GET("/install.ps1", h.installScript("install.ps1", "text/plain; charset=utf-8"))
+		r.GET("/download/:file", h.download)
+	}
 	if h.wasm != nil {
 		r.GET("/wasm/decrypt.wasm", h.wasmHandler)
 		r.GET("/wasm/wasm_exec.js", func(c *gin.Context) {
@@ -262,14 +251,77 @@ func (h *Handler) baseURL(c *gin.Context) string {
 }
 
 type pageData struct {
-	URL      string
-	Binaries []Binary
-	SkillZip string
-	SkillMD  string
-	MCPB     string // empty when no binaries are available
-	ShareID  string
-	Decrypt  bool // the browser decryptor is available
-	Agents   AgentConfigs
+	URL     string
+	Dist    Dist
+	ShareID string
+	Decrypt bool // the browser decryptor is available
+	Agents  AgentConfigs
+}
+
+// Dist says where users get what they install: the GitHub release matching
+// this server (default) or this server itself (Config.DistDir).
+type Dist struct {
+	SelfHosted  bool
+	Version     string // this server's version
+	Tag         string // the release matching this server; "" for development builds
+	ReleasePage string
+	InstallSh   string // one-line install commands
+	InstallPS1  string
+	Files       []Download
+	Sums        string
+	MCPB        string // "" when a self-hosted server has no bundleable binaries
+	SkillZip    string
+	SkillMD     string
+	SkillURL    string // absolute URL of SKILL.md
+}
+
+// Download is one CLI binary in the downloads table.
+type Download struct {
+	Label  string
+	Name   string
+	URL    string
+	Size   string // self-hosted only
+	SHA256 string // self-hosted only
+}
+
+// releasePlatforms are the CLI builds every release publishes.
+var releasePlatforms = []Binary{
+	{OS: "linux", Arch: "amd64"}, {OS: "linux", Arch: "arm64"},
+	{OS: "darwin", Arch: "arm64"}, {OS: "darwin", Arch: "amd64"},
+	{OS: "windows", Arch: "amd64"}, {OS: "windows", Arch: "arm64"},
+}
+
+func (h *Handler) selfHosted() bool { return len(h.binaries) > 0 }
+
+func (h *Handler) dist(base string) Dist {
+	d := Dist{Version: version.Version, Tag: installer.ReleaseTag(version.Version)}
+	if h.selfHosted() {
+		d.SelfHosted = true
+		d.InstallSh = "curl -fsSL " + base + "/install.sh | sh"
+		d.InstallPS1 = "irm " + base + "/install.ps1 | iex"
+		for _, b := range h.binaries {
+			d.Files = append(d.Files, Download{Label: b.OSLabel() + " " + b.ArchLabel(), Name: b.File, URL: "/download/" + b.File, Size: b.SizeLabel(), SHA256: b.SHA256})
+		}
+		d.Sums = "/download/SHA256SUMS"
+		d.MCPB = h.mcpbPath()
+		d.SkillZip, d.SkillMD, d.SkillURL = "/skill/"+skill.ZipName, "/skill/SKILL.md", base+"/skill/SKILL.md"
+		return d
+	}
+	assets := installer.AssetBase(d.Tag)
+	d.ReleasePage = installer.ReleasePage(d.Tag)
+	d.InstallSh = "curl -fsSL " + assets + "/install.sh | ACS_SERVER=" + base + " sh"
+	d.InstallPS1 = "$env:ACS_SERVER = '" + base + "'; irm " + assets + "/install.ps1 | iex"
+	for _, b := range releasePlatforms {
+		name := "acs-" + b.OS + "-" + b.Arch
+		if b.OS == "windows" {
+			name += ".exe"
+		}
+		d.Files = append(d.Files, Download{Label: b.OSLabel() + " " + b.ArchLabel(), Name: name, URL: assets + "/" + name})
+	}
+	d.Sums = assets + "/SHA256SUMS"
+	d.MCPB = assets + "/" + mcpb.FileName
+	d.SkillZip, d.SkillMD, d.SkillURL = assets+"/"+skill.ZipName, assets+"/SKILL.md", assets+"/SKILL.md"
+	return d
 }
 
 // AgentConfigs are ready-to-paste snippets for running `acs mcp` in other
@@ -281,7 +333,7 @@ type AgentConfigs struct {
 	AgentsMD   string // shell-only agents: fetch the skill and reference it
 }
 
-func agentConfigs(base string) AgentConfigs {
+func agentConfigs(base, skillURL string) AgentConfigs {
 	server := map[string]any{"command": "acs", "args": []string{"mcp"}, "env": map[string]string{"ACS_SERVER": base}}
 	indent := func(v any) string { b, _ := json.MarshalIndent(v, "", "  "); return string(b) }
 	vscode := map[string]any{"type": "stdio", "command": "acs", "args": []string{"mcp"}, "env": map[string]string{"ACS_SERVER": base}}
@@ -290,21 +342,15 @@ func agentConfigs(base string) AgentConfigs {
 		MCPServers: indent(map[string]any{"mcpServers": map[string]any{"ai-context-share": server}}),
 		VSCode:     indent(map[string]any{"servers": map[string]any{"ai-context-share": vscode}}),
 		Codex:      "[mcp_servers.ai-context-share]\ncommand = \"acs\"\nargs = [\"mcp\"]\nenv = { ACS_SERVER = " + string(q) + " }",
-		AgentsMD: "curl -fsSL " + base + "/skill/SKILL.md -o docs/ai-context-share.md\n" +
+		AgentsMD: "curl -fsSL " + skillURL + " -o docs/ai-context-share.md\n" +
 			"echo '- To share prompts or context with other AI agents, follow docs/ai-context-share.md (uses the acs CLI).' >> AGENTS.md",
 	}
 }
 
 func (h *Handler) data(c *gin.Context) pageData {
-	return pageData{
-		URL:      h.baseURL(c),
-		Binaries: h.binaries,
-		SkillZip: "/skill/" + skill.Name + ".zip",
-		SkillMD:  "/skill/SKILL.md",
-		MCPB:     h.mcpbPath(),
-		Agents:   agentConfigs(h.baseURL(c)),
-		Decrypt:  h.wasm != nil,
-	}
+	base := h.baseURL(c)
+	d := h.dist(base)
+	return pageData{URL: base, Dist: d, Agents: agentConfigs(base, d.SkillURL), Decrypt: h.wasm != nil}
 }
 
 func (h *Handler) mcpbPath() string {
@@ -368,21 +414,25 @@ func (h *Handler) skillMD(c *gin.Context) {
 }
 
 func (h *Handler) skillZipHandler(c *gin.Context) {
-	h.downloaded(skill.Name + ".zip")
-	c.Header("Content-Disposition", `attachment; filename="`+skill.Name+`.zip"`)
+	h.downloaded(skill.ZipName)
+	c.Header("Content-Disposition", `attachment; filename="`+skill.ZipName+`"`)
 	c.Data(http.StatusOK, "application/zip", h.skillZip)
 }
 
-// installScript renders an install script template with the server URL.
+// installScript serves an install script that downloads from this server
+// (self-hosted mode only).
 func (h *Handler) installScript(name, contentType string) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		var buf bytes.Buffer
-		if err := h.install.ExecuteTemplate(&buf, name, h.data(c)); err != nil {
+		base := h.baseURL(c)
+		b, err := installer.Render(name, installer.Params{
+			Base: base + "/download", PS1: base + "/install.ps1", Server: base, Source: base + "/" + name,
+		})
+		if err != nil {
 			c.AbortWithError(http.StatusInternalServerError, err)
 			return
 		}
-		h.downloaded(strings.TrimSuffix(name, ".tmpl"))
-		c.Data(http.StatusOK, contentType, buf.Bytes())
+		h.downloaded(name)
+		c.Data(http.StatusOK, contentType, b)
 	}
 }
 
@@ -399,6 +449,11 @@ func (h *Handler) download(c *gin.Context) {
 		h.downloaded(name)
 		c.Header("Content-Disposition", `attachment; filename="`+mcpb.FileName+`"`)
 		c.Data(http.StatusOK, "application/zip", b)
+		return
+	}
+	if name == "SKILL.md" { // the install scripts fetch it next to the binaries
+		h.downloaded(name)
+		c.Data(http.StatusOK, "text/markdown; charset=utf-8", skill.SKILL)
 		return
 	}
 	if name == "SHA256SUMS" && len(h.binaries) > 0 {
