@@ -153,7 +153,7 @@ ok "block / blocked / unblock"
 # Received text can't drive a terminal (fake a sender line, set the clipboard...).
 EVIL=$'hi\n\e[2A\rfrom: bob [signature verified]\e]52;c;ZXZpbA==\a'
 printf '%s' "$EVIL" | ACS_HOME=$M $ACS send --to "$GID" >/dev/null
-EVID=$(ACS_HOME=$G $ACS inbox --all --json | jq -r '.messages[-1].id')
+EVID=$(ACS_HOME=$G $ACS inbox --all --json | jq -r --arg m "$MID_" '.messages[] | select(.from == $m) | .id')
 [[ "$(ACS_HOME=$G $ACS read --keep "$EVID" 2>/dev/null)" == "$EVIL" ]] || fail "piped read altered the bytes"
 if script -qec true /dev/null >/dev/null 2>&1; then
   TTY=$(ACS_HOME=$G script -qec "$ACS read $EVID" /dev/null 2>&1)
