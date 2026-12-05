@@ -18,6 +18,7 @@ die "this server does not offer prebuilt binaries; build acs from source (make i
 case "$(uname -s)" in
   Linux) os=linux ;;
   Darwin) os=darwin ;;
+  MINGW*|MSYS*|CYGWIN*) die "on Windows, run this in PowerShell instead: irm $ACS_SERVER/install.ps1 | iex" ;;
   *) die "unsupported OS $(uname -s); download a binary from $ACS_SERVER/#start" ;;
 esac
 case "$(uname -m)" in

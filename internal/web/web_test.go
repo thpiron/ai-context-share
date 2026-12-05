@@ -3,6 +3,7 @@ package web
 import (
 	"archive/zip"
 	"bytes"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -152,8 +153,32 @@ func TestInstallScript(t *testing.T) {
 		if out, err := cmd.CombinedOutput(); err != nil {
 			t.Errorf("%s: sh -n: %v %s", name, err, out)
 		}
+		if !strings.Contains(body, "irm $ACS_SERVER/install.ps1 | iex") {
+			t.Errorf("%s: install.sh does not point Windows shells to install.ps1", name)
+		}
+
+		ps := get(r, "/install.ps1").Body.String()
+		if !strings.Contains(ps, "$server = 'https://acs.example.com'") {
+			t.Errorf("%s: install.ps1 missing URL", name)
+		}
+		if (name == "without") != strings.Contains(ps, "does not offer prebuilt binaries") {
+			t.Errorf("%s: install.ps1 wrong binaries branch", name)
+		}
+		if pwsh, err := exec.LookPath("pwsh"); err == nil {
+			cmd := exec.Command(pwsh, "-NoProfile", "-Command",
+				"$e=$null; [void][System.Management.Automation.Language.Parser]::ParseInput([Console]::In.ReadToEnd(), [ref]$null, [ref]$e); if ($e) { $e | % { $_.ToString() }; exit 1 }")
+			cmd.Stdin = strings.NewReader(ps)
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Errorf("%s: install.ps1 does not parse: %s", name, out)
+			}
+		}
+	}
+	if body := get(newRouterOnly(t, Config{DistDir: fakeDist(t)}), "/").Body.String(); !strings.Contains(body, "/install.ps1 | iex") || !strings.Contains(body, "com.apple.quarantine") {
+		t.Error("index missing Windows install or macOS quarantine note")
 	}
 }
+
+func newRouterOnly(t *testing.T, cfg Config) *gin.Engine { r, _ := newRouter(t, cfg); return r }
 
 func TestSharePage(t *testing.T) {
 	r, _ := newRouter(t, Config{})
@@ -208,5 +233,33 @@ func TestDesktopExtension(t *testing.T) {
 	}
 	if strings.Contains(get(r2, "/").Body.String(), ".mcpb") {
 		t.Error("mcpb button shown without binaries")
+	}
+}
+
+func TestAgentConfigs(t *testing.T) {
+	const url = "https://acs.example.com"
+	a := agentConfigs(url)
+	for name, js := range map[string]string{"mcpServers": a.MCPServers, "vscode": a.VSCode} {
+		var v map[string]map[string]map[string]any
+		if err := json.Unmarshal([]byte(js), &v); err != nil {
+			t.Fatalf("%s: invalid JSON: %v\n%s", name, err, js)
+		}
+		for _, servers := range v {
+			s := servers["ai-context-share"]
+			if s["command"] != "acs" || s["env"].(map[string]any)["ACS_SERVER"] != url {
+				t.Errorf("%s: %v", name, s)
+			}
+		}
+	}
+	if !strings.Contains(a.Codex, `env = { ACS_SERVER = "`+url+`" }`) || !strings.Contains(a.AgentsMD, url+"/skill/SKILL.md") {
+		t.Errorf("codex/agents.md snippets: %q %q", a.Codex, a.AgentsMD)
+	}
+
+	r, _ := newRouter(t, Config{PublicURL: url})
+	body := get(r, "/").Body.String()
+	for _, want := range []string{`id="agents"`, "[mcp_servers.ai-context-share]", "&#34;servers&#34;", "ACS_HOME"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("index missing %q", want)
+		}
 	}
 }

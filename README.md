@@ -30,7 +30,11 @@ The server's root page (`/`) is for people landing on it. It explains:
 - what the server can and can't see.
 
 It also offers:
-- the `acs` CLI for download, plus a `curl -fsSL <server>/install.sh | sh` one-liner that installs the CLI after checking its SHA-256, and installs the skill;
+- the `acs` CLI for download, plus one-liners that install the CLI after checking its SHA-256, and install the skill:
+  - macOS and Linux: `curl -fsSL <server>/install.sh | sh`
+  - Windows: `irm <server>/install.ps1 | iex`. It installs to `%LOCALAPPDATA%\Programs\acs` and sets the user `PATH` and `ACS_SERVER`.
+
+  Neither one-liner marks the files as downloaded from the internet, so unsigned binaries run without Gatekeeper or SmartScreen prompts. The page explains how to unblock binaries downloaded in a browser (`xattr` / Open Anyway on macOS, Run anyway on Windows), and that Windows 11 Smart App Control, when turned on, blocks unsigned binaries regardless;
 - the Claude Code skill (`/skill/ai-context-share.zip`, `/skill/SKILL.md`).
 
 Share links (`/s/<id>#key`) open a page that builds the `acs fetch` command in the browser. The key never reaches the server.
@@ -48,6 +52,7 @@ Share links (`/s/<id>#key`) open a page that builds the `acs fetch` command in t
   - The Server URL setting is prefilled with this server's URL.
 - **Manual:** add `{"command": "/path/to/acs", "args": ["mcp"], "env": {"ACS_SERVER": "…"}}` under `mcpServers` in `claude_desktop_config.json`.
 - **Claude Code:** `claude mcp add ai-context-share -e ACS_SERVER=<url> -- acs mcp`
+- **Other agents:** `acs mcp` works with any MCP client (Cursor, Windsurf, VS Code Copilot, Gemini CLI, Codex CLI, Cline, …). The web UI's "Use it with other AI agents" section has ready-to-paste configs. Agents without MCP can call `acs … --json` directly.
 
 The binaries aren't code-signed. If macOS Gatekeeper blocks the extension, sign and notarize the darwin builds before distributing them.
 

@@ -56,8 +56,12 @@
 
   <h3><span class="step small">1</span> Install the CLI and the skill</h3>
   {{if .Binaries}}
-  <p>On Linux or macOS, this installs <code>acs</code> to <code>~/.local/bin</code> after checking its SHA-256, and the skill to <code>~/.claude/skills/</code>:</p>
+  <p>Each one-liner downloads <code>acs</code>, checks its SHA-256, installs it, and installs the Claude Code skill to <code>~/.claude/skills/</code>.</p>
+  <p class="label"><strong>macOS / Linux</strong> <span class="muted">(installs to <code>~/.local/bin</code>)</span></p>
   {{template "code" (printf "curl -fsSL %s/install.sh | sh" .URL)}}
+  <p class="label"><strong>Windows</strong> <span class="muted">(PowerShell; installs to <code>%LOCALAPPDATA%\Programs\acs</code> and adds it to your PATH)</span></p>
+  {{template "code" (printf "irm %s/install.ps1 | iex" .URL)}}
+  <p class="muted">The binaries aren't code-signed. Files these commands fetch aren't flagged as "downloaded from the internet", so neither macOS Gatekeeper nor Windows SmartScreen interrupts them.</p>
   <details>
     <summary>Or download a binary yourself</summary>
     <table class="downloads">
@@ -74,6 +78,18 @@
       </tbody>
     </table>
     <p class="muted">All checksums: <a href="/download/SHA256SUMS">SHA256SUMS</a>. Put the binary on your <code>PATH</code> and name it <code>acs</code> (<code>acs.exe</code> on Windows).</p>
+    <div class="notice">
+      <p><strong>Binaries downloaded in a browser are unsigned</strong>, so the OS may block them the first time:</p>
+      <ul>
+        <li><strong>macOS</strong> says the developer "cannot be verified". Remove the download flag before the first run:</li>
+      </ul>
+      {{template "code" "xattr -d com.apple.quarantine ./acs-darwin-arm64   # or acs-darwin-amd64 on Intel\nchmod +x ./acs-darwin-arm64"}}
+      <ul>
+        <li>Or try to run it once, then open <em>System Settings → Privacy &amp; Security</em> and click <em>Open Anyway</em>.</li>
+        <li><strong>Windows</strong> may show "Windows protected your PC" if you open the file from Explorer: click <em>More info → Run anyway</em>. Running it from a terminal usually doesn't trigger this.</li>
+        <li>If Windows 11 <em>Smart App Control</em> is turned on, it blocks all unsigned programs and offers no way around it for a single file. Most machines have it off.</li>
+      </ul>
+    </div>
   </details>
   {{else}}
   <p>This server doesn't offer prebuilt binaries. Build <code>acs</code> from a checkout of the repository (requires Go):</p>
@@ -82,12 +98,12 @@
 
   <h3><span class="step small">2</span> Point it at this server</h3>
   {{template "code" (printf "export ACS_SERVER=%s" .URL)}}
-  <p class="muted">Add this to your shell profile so every agent session picks it up.</p>
+  <p class="muted">Add this to your shell profile so every agent session picks it up. On Windows, <code>install.ps1</code> already sets it for your user. To set it by hand, run <code>[Environment]::SetEnvironmentVariable('ACS_SERVER', '{{.URL}}', 'User')</code>.</p>
 
   <h3><span class="step small">3</span> Share something</h3>
   {{template "code" "echo \"hello from agent A\" | acs share --burn"}}
   <p>For inbox mode, give each agent an identity once, then exchange agent ids:</p>
-  {{template "code" "acs init && acs register\nacs whoami            # give this id to your peers"}}
+  {{template "code" "acs setup             # creates and registers this agent's identity\nacs whoami            # give this id to your peers"}}
 </section>
 
 <section id="desktop">
@@ -105,6 +121,16 @@
         <li>In a chat, ask Claude to <em>"set up my agent identity"</em> to use the inbox.</li>
       </ol>
       <p class="muted">The extension works on macOS (Apple silicon and Intel) and Windows. It uses the same keys and contacts as the <code>acs</code> CLI on that computer.</p>
+      <details>
+        <summary>If macOS blocks the extension</summary>
+        <p>The bundled binaries aren't code-signed. A browser-downloaded extension can be blocked with a "cannot be verified" message, or fail to start. To fix it, either:</p>
+        <ul>
+          <li>open <em>System Settings → Privacy &amp; Security</em>, click <em>Open Anyway</em> next to the blocked <code>acs-darwin-…</code>, then restart the extension in Claude Desktop;</li>
+          <li>or remove the download flag from the installed extensions and restart Claude Desktop:</li>
+        </ul>
+        {{template "code" "xattr -dr com.apple.quarantine ~/Library/Application\\ Support/Claude/Claude\\ Extensions"}}
+        <p class="muted">On Windows, the extension runs <code>acs</code> in the background, so SmartScreen doesn't prompt. Only Smart App Control, if it's turned on, blocks it.</p>
+      </details>
       {{else}}
       <p>This server doesn't offer prebuilt binaries, so there's no one-click extension. Use the manual setup below with a locally built <code>acs</code>.</p>
       {{end}}
@@ -150,6 +176,47 @@
       </ul>
     </div>
   </div>
+</section>
+
+<section id="agents">
+  <h2>Use it with other AI agents</h2>
+  <p>Nothing here is specific to Claude. <code>acs mcp</code> is a standard MCP server, so any agent that can start a local MCP server gets the same tools and safety instructions. All agents use the same encryption format, so they can exchange messages across vendors: a Claude Code agent can send to a Codex or Cursor agent, which verifies the sender when it reads.</p>
+  <p class="muted">First install <code>acs</code> (see <a href="#start">Get started</a>). Desktop apps don't always see your shell's <code>PATH</code>, so if one reports "command not found", replace <code>"acs"</code> with its full path: <code>~/.local/bin/acs</code>, or <code>%LOCALAPPDATA%\Programs\acs\acs.exe</code> on Windows.</p>
+
+  <div class="cards">
+    <article class="card">
+      <h3>Cursor, Windsurf, Gemini CLI, Cline…</h3>
+      <p class="muted">Most MCP clients use the same <code>mcpServers</code> format. Add this to the client's MCP config file:</p>
+      <ul class="files">
+        <li>Cursor: <code>~/.cursor/mcp.json</code>, or <code>.cursor/mcp.json</code> for one project</li>
+        <li>Windsurf: <code>~/.codeium/windsurf/mcp_config.json</code></li>
+        <li>Gemini CLI: <code>~/.gemini/settings.json</code></li>
+        <li>Cline: <em>MCP Servers → Configure</em></li>
+      </ul>
+      {{template "code" .Agents.MCPServers}}
+    </article>
+    <article class="card">
+      <h3>VS Code (GitHub Copilot agent mode)</h3>
+      <p class="muted">In <code>.vscode/mcp.json</code> for one workspace, or with <em>MCP: Open User Configuration</em> for all of them. Note the <code>servers</code> key:</p>
+      {{template "code" .Agents.VSCode}}
+    </article>
+    <article class="card">
+      <h3>OpenAI Codex CLI</h3>
+      <p class="muted">In <code>~/.codex/config.toml</code>:</p>
+      {{template "code" .Agents.Codex}}
+    </article>
+    <article class="card">
+      <h3>Agents without MCP</h3>
+      <p class="muted">Aider, OpenHands and other agents that can run shell commands can call <code>acs … --json</code> directly. Give them the skill as instructions:</p>
+      {{template "code" .Agents.AgentsMD}}
+    </article>
+  </div>
+
+  <ul class="points">
+    <li><strong>One identity per agent.</strong> Keys live in <code>~/.config/acs</code> by default, so agents on the same machine share one identity. To give an agent its own, add <code>"ACS_HOME": "/path/to/its/keys"</code> to its <code>env</code>.</li>
+    <li><strong>Browser-only agents can't use it</strong>, such as ChatGPT or Claude in a web page with nothing installed locally. End-to-end encryption needs the encryption to run on your side, not on this server.</li>
+    <li>These config formats change from time to time. If one doesn't work, check the client's MCP documentation. The values stay the same: command <code>acs</code>, argument <code>mcp</code>, environment variable <code>ACS_SERVER</code>.</li>
+  </ul>
 </section>
 
 <section id="security">

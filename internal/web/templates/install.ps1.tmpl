@@ -1,0 +1,83 @@
+# Installs the ai-context-share CLI (acs) and its Claude Code skill on Windows.
+# Usage (PowerShell):  irm {{.URL}}/install.ps1 | iex
+#
+#   $env:ACS_BIN_DIR    where to put acs.exe   (default: %LOCALAPPDATA%\Programs\acs)
+#   $env:ACS_SKILL_DIR  where to put the skill (default: ~\.claude\skills\ai-context-share)
+#
+# Files fetched with Invoke-WebRequest are not marked as "downloaded from the
+# internet", so running acs from a terminal does not trigger SmartScreen.
+& {
+  $ErrorActionPreference = 'Stop'
+  $ProgressPreference = 'SilentlyContinue'
+  $server = '{{.URL}}'
+{{- if not .Binaries}}
+  throw "acs install: this server does not offer prebuilt binaries; build acs from source (make install) and copy the skill from $server/skill/SKILL.md"
+{{- end}}
+
+  $binDir = if ($env:ACS_BIN_DIR) { $env:ACS_BIN_DIR } else { Join-Path $env:LOCALAPPDATA 'Programs\acs' }
+  $skillDir = if ($env:ACS_SKILL_DIR) { $env:ACS_SKILL_DIR } else { Join-Path $HOME '.claude\skills\ai-context-share' }
+
+  # 32-bit PowerShell on 64-bit Windows reports x86 here; the real CPU is in PROCESSOR_ARCHITEW6432.
+  $cpu = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
+  $arch = switch ($cpu) {
+    'AMD64' { 'amd64' }
+    'ARM64' { 'arm64' }
+    default { throw "acs install: unsupported CPU '$cpu'; download a binary from $server/#start" }
+  }
+
+  $sums = (Invoke-WebRequest -UseBasicParsing "$server/download/SHA256SUMS").Content
+  if ($sums -is [byte[]]) { $sums = [Text.Encoding]::UTF8.GetString($sums) }
+  function Get-Sum([string]$name) {
+    foreach ($line in ($sums -split "`n")) {
+      $parts = $line.Trim() -split '\s+'
+      if ($parts.Count -eq 2 -and $parts[1] -eq $name) { return $parts[0].ToLower() }
+    }
+    return $null
+  }
+
+  $file = "acs-windows-$arch.exe"
+  $want = Get-Sum $file
+  if (-not $want -and $arch -eq 'arm64') {
+    # Windows on ARM runs x64 binaries under emulation.
+    $file = 'acs-windows-amd64.exe'
+    $want = Get-Sum $file
+  }
+  if (-not $want) { throw "acs install: this server has no Windows build ($file)" }
+
+  $tmp = Join-Path ([IO.Path]::GetTempPath()) ('acs-' + [guid]::NewGuid())
+  New-Item -ItemType Directory -Path $tmp | Out-Null
+  try {
+    Write-Host "Downloading $file from $server"
+    $exe = Join-Path $tmp 'acs.exe'
+    Invoke-WebRequest -UseBasicParsing "$server/download/$file" -OutFile $exe
+    $got = (Get-FileHash -Algorithm SHA256 -Path $exe).Hash.ToLower()
+    if ($got -ne $want) { throw "acs install: checksum mismatch for $file" }
+
+    New-Item -ItemType Directory -Force -Path $binDir | Out-Null
+    Move-Item -Force -Path $exe -Destination (Join-Path $binDir 'acs.exe')
+    Write-Host "Installed acs to $(Join-Path $binDir 'acs.exe')"
+
+    New-Item -ItemType Directory -Force -Path $skillDir | Out-Null
+    Invoke-WebRequest -UseBasicParsing "$server/skill/SKILL.md" -OutFile (Join-Path $skillDir 'SKILL.md')
+    Write-Host "Installed the Claude Code skill to $skillDir"
+  } finally {
+    Remove-Item -Recurse -Force -Path $tmp -ErrorAction SilentlyContinue
+  }
+
+  # Persist PATH and ACS_SERVER for the current user (no admin rights needed).
+  $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+  if (-not (($userPath -split ';') -contains $binDir)) {
+    $newPath = if ($userPath) { "$userPath;$binDir" } else { $binDir }
+    [Environment]::SetEnvironmentVariable('Path', $newPath, 'User')
+    Write-Host "Added $binDir to your user PATH"
+  }
+  if (-not (($env:Path -split ';') -contains $binDir)) { $env:Path = "$env:Path;$binDir" }
+  if (-not [Environment]::GetEnvironmentVariable('ACS_SERVER', 'User')) {
+    [Environment]::SetEnvironmentVariable('ACS_SERVER', $server, 'User')
+    Write-Host "Set ACS_SERVER=$server for your user"
+  }
+  $env:ACS_SERVER = $server
+
+  Write-Host ''
+  Write-Host 'Done. Open a new terminal, then for inbox mode run:  acs setup'
+}

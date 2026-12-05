@@ -120,6 +120,9 @@ th { font-weight: 600; color: var(--muted); font-size: 0.85rem; text-transform: 
 .examples li { margin: 0.4rem 0; font-style: italic; color: var(--muted); }
 .points { padding-left: 1.1rem; }
 .steps { padding-left: 1.3rem; }
+.files { padding-left: 1.1rem; margin: 0 0 0.5rem; font-size: 0.9rem; color: var(--muted); }
+.files li { margin: 0.2rem 0; }
+#agents .cards { margin: 1rem 0; }
 .steps li { margin: 0.4rem 0; }
 .points li { margin: 0.5rem 0; }
 .notice { border: 1px solid var(--border); border-left: 4px solid #d97706; border-radius: var(--radius); padding: 0.25rem 1.25rem; background: var(--surface); }

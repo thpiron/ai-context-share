@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"embed"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	htmltemplate "html/template"
@@ -90,7 +91,7 @@ func New(cfg Config) (*Handler, error) {
 	if h.pages, err = htmltemplate.ParseFS(assets, "templates/*.html"); err != nil {
 		return nil, err
 	}
-	if h.install, err = texttemplate.ParseFS(assets, "templates/install.sh.tmpl"); err != nil {
+	if h.install, err = texttemplate.ParseFS(assets, "templates/install.*.tmpl"); err != nil {
 		return nil, err
 	}
 	if h.skillZip, err = buildSkillZip(); err != nil {
@@ -168,7 +169,8 @@ func (h *Handler) Register(r *gin.Engine) {
 	r.GET("/s/:id", h.sharePage)
 	r.GET("/skill/SKILL.md", h.skillMD)
 	r.GET("/skill/"+skill.Name+".zip", h.skillZipHandler)
-	r.GET("/install.sh", h.installScript)
+	r.GET("/install.sh", h.installScript("install.sh.tmpl", "text/x-shellscript; charset=utf-8"))
+	r.GET("/install.ps1", h.installScript("install.ps1.tmpl", "text/plain; charset=utf-8"))
 	r.GET("/download/:file", h.download)
 }
 
@@ -215,6 +217,30 @@ type pageData struct {
 	SkillMD  string
 	MCPB     string // empty when no binaries are available
 	ShareID  string
+	Agents   AgentConfigs
+}
+
+// AgentConfigs are ready-to-paste snippets for running `acs mcp` in other
+// AI agents and MCP clients.
+type AgentConfigs struct {
+	MCPServers string // the common {"mcpServers": ...} JSON (Cursor, Windsurf, Gemini CLI, Cline, ...)
+	VSCode     string // .vscode/mcp.json
+	Codex      string // ~/.codex/config.toml
+	AgentsMD   string // shell-only agents: fetch the skill and reference it
+}
+
+func agentConfigs(base string) AgentConfigs {
+	server := map[string]any{"command": "acs", "args": []string{"mcp"}, "env": map[string]string{"ACS_SERVER": base}}
+	indent := func(v any) string { b, _ := json.MarshalIndent(v, "", "  "); return string(b) }
+	vscode := map[string]any{"type": "stdio", "command": "acs", "args": []string{"mcp"}, "env": map[string]string{"ACS_SERVER": base}}
+	q, _ := json.Marshal(base) // a valid TOML basic string too: the URL is restricted to safe characters
+	return AgentConfigs{
+		MCPServers: indent(map[string]any{"mcpServers": map[string]any{"ai-context-share": server}}),
+		VSCode:     indent(map[string]any{"servers": map[string]any{"ai-context-share": vscode}}),
+		Codex:      "[mcp_servers.ai-context-share]\ncommand = \"acs\"\nargs = [\"mcp\"]\nenv = { ACS_SERVER = " + string(q) + " }",
+		AgentsMD: "curl -fsSL " + base + "/skill/SKILL.md -o docs/ai-context-share.md\n" +
+			"echo '- To share prompts or context with other AI agents, follow docs/ai-context-share.md (uses the acs CLI).' >> AGENTS.md",
+	}
 }
 
 func (h *Handler) data(c *gin.Context) pageData {
@@ -224,6 +250,7 @@ func (h *Handler) data(c *gin.Context) pageData {
 		SkillZip: "/skill/" + skill.Name + ".zip",
 		SkillMD:  "/skill/SKILL.md",
 		MCPB:     h.mcpbPath(),
+		Agents:   agentConfigs(h.baseURL(c)),
 	}
 }
 
@@ -281,13 +308,16 @@ func (h *Handler) skillZipHandler(c *gin.Context) {
 	c.Data(http.StatusOK, "application/zip", h.skillZip)
 }
 
-func (h *Handler) installScript(c *gin.Context) {
-	var buf bytes.Buffer
-	if err := h.install.Execute(&buf, h.data(c)); err != nil {
-		c.AbortWithError(http.StatusInternalServerError, err)
-		return
+// installScript renders an install script template with the server URL.
+func (h *Handler) installScript(name, contentType string) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		var buf bytes.Buffer
+		if err := h.install.ExecuteTemplate(&buf, name, h.data(c)); err != nil {
+			c.AbortWithError(http.StatusInternalServerError, err)
+			return
+		}
+		c.Data(http.StatusOK, contentType, buf.Bytes())
 	}
-	c.Data(http.StatusOK, "text/x-shellscript; charset=utf-8", buf.Bytes())
 }
 
 var errNoFile = errors.New("not found")
