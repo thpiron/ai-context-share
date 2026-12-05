@@ -47,11 +47,18 @@ func Sign(key ed25519.PrivateKey, agentID, method, requestURI string, body []byt
 		",nonce=" + nonce + ",sig=" + base64.RawURLEncoding.EncodeToString(sig)
 }
 
+// Errors, so callers can tell failures apart (the server counts them).
+var (
+	ErrMissing      = errors.New("sigauth: missing ACS-Sig authorization")
+	ErrSkew         = errors.New("sigauth: timestamp outside allowed window")
+	ErrBadSignature = errors.New("sigauth: invalid signature")
+)
+
 // Parse extracts the parameters of an Authorization header.
 func Parse(header string) (*Params, error) {
 	rest, ok := strings.CutPrefix(header, Scheme+" ")
 	if !ok {
-		return nil, errors.New("sigauth: missing ACS-Sig authorization")
+		return nil, ErrMissing
 	}
 	var p Params
 	for kv := range strings.SplitSeq(rest, ",") {
@@ -89,10 +96,10 @@ func Parse(header string) (*Params, error) {
 func Verify(p *Params, pub ed25519.PublicKey, method, requestURI string, body []byte, now time.Time) error {
 	d := now.Sub(time.Unix(p.TS, 0))
 	if d > MaxSkew || d < -MaxSkew {
-		return errors.New("sigauth: timestamp outside allowed window")
+		return ErrSkew
 	}
 	if len(pub) != ed25519.PublicKeySize || !ed25519.Verify(pub, payload(method, requestURI, p.TS, p.Nonce, body), p.Sig) {
-		return errors.New("sigauth: invalid signature")
+		return ErrBadSignature
 	}
 	return nil
 }

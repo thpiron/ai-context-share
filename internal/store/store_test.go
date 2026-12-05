@@ -164,3 +164,33 @@ func TestMessages(t *testing.T) {
 		})
 	}
 }
+
+func TestStats(t *testing.T) {
+	for name, s := range stores(t) {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			now := time.Now()
+			if st, err := s.Stats(ctx, now); err != nil || st != (Stats{}) {
+				t.Fatalf("empty: %v %+v", err, st)
+			}
+			blob := func(id, agent string, ttl time.Duration) NewBlob {
+				return NewBlob{ID: id, AgentID: agent, Ciphertext: []byte("0123456789"), DeleteTokenHash: hash(id), CreatedAt: now, ExpiresAt: now.Add(ttl)}
+			}
+			must := func(err error) {
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			must(s.CreateShare(ctx, blob("s1", "", time.Hour)))
+			must(s.CreateShare(ctx, blob("s2", "", time.Hour)))
+			must(s.CreateShare(ctx, blob("expired", "", -time.Second)))
+			must(s.PutAgent(ctx, Agent{ID: "a1", SignPub: make([]byte, 32), AgeRecipient: "age1x", CreatedAt: now}))
+			must(s.PutMessage(ctx, blob("m1", "a1", time.Hour)))
+			st, err := s.Stats(ctx, now)
+			want := Stats{Shares: 2, ShareBytes: 20, Messages: 1, MessageBytes: 10, Agents: 1}
+			if err != nil || st != want {
+				t.Fatalf("got %+v %v, want %+v", st, err, want)
+			}
+		})
+	}
+}

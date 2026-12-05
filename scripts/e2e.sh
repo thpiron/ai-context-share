@@ -11,7 +11,8 @@ trap 'kill $SRV 2>/dev/null || true; rm -rf "$TMP"' EXIT
 PORT=${ACS_E2E_PORT:-18080}
 DB=${1:-sqlite://$TMP/acs.db}
 export ACS_SERVER=http://127.0.0.1:$PORT
-./bin/acs-server -addr 127.0.0.1:$PORT -db "$DB" 2>"$TMP/server.log" &
+MPORT=$((PORT + 1))
+./bin/acs-server -addr 127.0.0.1:$PORT -metrics-addr 127.0.0.1:$MPORT -db "$DB" 2>"$TMP/server.log" &
 SRV=$!
 for _ in $(seq 50); do curl -sf "$ACS_SERVER/healthz" >/dev/null && break; sleep 0.1; done
 
@@ -60,6 +61,17 @@ ACS_HOME=$A $ACS retract "$(jq -r '.delivered[0].message_id' <<<"$OUT")" --token
 [[ $(ACS_HOME=$B $ACS inbox --json | jq '.messages | length') == 0 ]] || fail "retract"
 ok "sender retract"
 
+# --- metrics and logs ---
+curl -sf "http://127.0.0.1:$MPORT/metrics" >"$TMP/metrics.txt" || fail "metrics endpoint"
+for m in 'acs_blobs_created_total{burn="true",kind="share"}' 'acs_blobs_read_total{burn="false",kind="message"}' \
+         'acs_agent_registrations_total' 'acs_store_up 1' 'acs_http_requests_total{method="GET",route="/v1/inbox",status="200"}'; do
+  grep -qF "$m" "$TMP/metrics.txt" || fail "metric missing: $m"
+done
+curl -sf "$ACS_SERVER/metrics" >/dev/null && fail "metrics exposed on the API port"
+jq -e -s 'all(.[]; type == "object") and any(.[]; .msg == "request" and .route == "/v1/shares/:id")' "$TMP/server.log" >/dev/null || fail "server log is not JSON lines"
+grep -q "$AID\|$BID" "$TMP/server.log" "$TMP/metrics.txt" && fail "agent id in logs or metrics"
+ok "metrics on separate port / JSON logs / no ids"
+
 # --- server never saw plaintext ---
 if [[ "$DB" == sqlite://* ]]; then
   ACS_HOME=$A $ACS send --to bob "left in db $MARKER" >/dev/null
@@ -68,6 +80,6 @@ if [[ "$DB" == sqlite://* ]]; then
   F=${DB#sqlite://}
   if grep -a -q "$MARKER" "$F"* ; then fail "plaintext marker found in database"; fi
 fi
-grep -q "$MARKER" "$TMP/server.log" && fail "plaintext marker in server log"
+grep -q "$MARKER" "$TMP/server.log" "$TMP/metrics.txt" && fail "plaintext marker in server log or metrics"
 ok "no plaintext in database or server log"
 echo "e2e: all passed"

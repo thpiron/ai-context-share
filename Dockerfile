@@ -18,5 +18,5 @@ COPY --from=build --chown=65532:65532 /out/data /data
 COPY --from=build /out/dist /dist
 VOLUME /data
 ENV ACS_DB=sqlite:///data/acs.db ACS_ADDR=:8080 ACS_DIST_DIR=/dist
-EXPOSE 8080
+EXPOSE 8080 9090
 ENTRYPOINT ["/acs-server"]

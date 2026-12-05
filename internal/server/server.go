@@ -9,10 +9,15 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
+	"regexp"
+	"runtime/debug"
+	"strconv"
 	"sync"
 	"time"
 
@@ -20,8 +25,12 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"ai-context-share/internal/envelope"
+	"ai-context-share/internal/metrics"
 	"ai-context-share/internal/sigauth"
 	"ai-context-share/internal/store"
+	"ai-context-share/internal/version"
+
+	"github.com/prometheus/client_golang/prometheus"
 )
 
 type Config struct {
@@ -43,17 +52,37 @@ type Server struct {
 	now    func() time.Time
 	nonces *nonceCache
 	log    *slog.Logger
+	m      *metrics.Metrics
 }
 
-func New(st store.Store, cfg Config, log *slog.Logger) *Server {
-	return &Server{store: st, cfg: cfg, now: time.Now, nonces: newNonceCache(), log: log}
+// Option configures a Server.
+type Option func(*Server)
+
+// WithMetrics records metrics into m. Without it they go to a private,
+// unexposed registry.
+func WithMetrics(m *metrics.Metrics) Option { return func(s *Server) { s.m = m } }
+
+func New(st store.Store, cfg Config, log *slog.Logger, opts ...Option) *Server {
+	s := &Server{store: st, cfg: cfg, now: time.Now, nonces: newNonceCache(), log: log}
+	for _, o := range opts {
+		o(s)
+	}
+	if s.m == nil {
+		s.m = metrics.New(version.Version)
+	}
+	s.m.Register(prometheus.NewGaugeFunc(prometheus.GaugeOpts{
+		Namespace: "acs", Name: "nonce_cache_entries", Help: "Signature nonces remembered for replay protection.",
+	}, func() float64 { return float64(s.nonces.len()) }))
+	return s
 }
 
-// Router builds the Gin engine. Request and response bodies are never logged.
+// Router builds the Gin engine. Request and response bodies, raw paths (which
+// hold share and message ids) and query strings are never logged.
 // extra mounts additional routes, such as the web UI.
 func (s *Server) Router(extra ...func(*gin.Engine)) *gin.Engine {
 	r := gin.New()
-	r.Use(gin.Recovery(), s.accessLog(), securityHeaders)
+	// observe wraps recovery so a recovered panic is still counted and logged.
+	r.Use(s.observe(), s.recovery(), securityHeaders)
 	r.GET("/healthz", func(c *gin.Context) { c.JSON(http.StatusOK, gin.H{"ok": true}) })
 	for _, mount := range extra {
 		mount(r)
@@ -80,23 +109,96 @@ func (s *Server) RunPurger(ctx context.Context, interval time.Duration) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			n, err := s.store.PurgeExpired(ctx, s.now())
-			if err != nil {
-				s.log.Error("purge failed", "err", err)
-			} else if n > 0 {
-				s.log.Info("purged expired blobs", "count", n)
-			}
-			s.nonces.gc(s.now())
+			s.purge(ctx)
 		}
 	}
 }
 
-func (s *Server) accessLog() gin.HandlerFunc {
+func (s *Server) purge(ctx context.Context) {
+	start := time.Now()
+	n, err := s.store.PurgeExpired(ctx, s.now())
+	s.m.PurgeRuns.Inc()
+	s.m.PurgeDuration.Observe(time.Since(start).Seconds())
+	if err != nil {
+		s.m.PurgeErrors.Inc()
+		s.log.Error("purge failed", "err", err)
+	} else {
+		s.m.PurgedBlobs.Add(float64(n))
+		if n > 0 {
+			s.log.Info("purged expired blobs", "count", n)
+		}
+	}
+	s.nonces.gc(s.now())
+}
+
+const requestIDKey = "acs.request_id"
+
+var validRequestID = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
+
+func requestID(c *gin.Context) string {
+	if id := c.GetHeader("X-Request-ID"); validRequestID.MatchString(id) {
+		return id
+	}
+	b := make([]byte, 8)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+// route is the matched route template ("/v1/shares/:id"), never the raw
+// path, so ids stay out of logs and metric labels.
+func route(c *gin.Context) string {
+	if r := c.FullPath(); r != "" {
+		return r
+	}
+	return "unmatched"
+}
+
+// observe assigns a request id, records HTTP metrics and writes one JSON
+// access-log line per request.
+func (s *Server) observe() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		start := time.Now()
+		rid := requestID(c)
+		c.Set(requestIDKey, rid)
+		c.Header("X-Request-ID", rid)
+		s.m.HTTPInFlight.Inc()
+		defer s.m.HTTPInFlight.Dec()
+
 		c.Next()
-		s.log.Info("request", "method", c.Request.Method, "route", c.FullPath(), "status", c.Writer.Status(), "dur", time.Since(start))
+
+		dur := time.Since(start)
+		rt, method, status := route(c), c.Request.Method, c.Writer.Status()
+		in := max(c.Request.ContentLength, 0)
+		out := max(c.Writer.Size(), 0)
+		s.m.HTTPRequests.WithLabelValues(method, rt, strconv.Itoa(status)).Inc()
+		s.m.HTTPDuration.WithLabelValues(method, rt).Observe(dur.Seconds())
+		s.m.HTTPRequestSize.WithLabelValues(method, rt).Observe(float64(in))
+		s.m.HTTPResponseSize.WithLabelValues(method, rt).Observe(float64(out))
+
+		level := slog.LevelInfo
+		if status >= 500 {
+			level = slog.LevelError
+		}
+		s.log.LogAttrs(c, level, "request",
+			slog.String("request_id", rid),
+			slog.String("method", method),
+			slog.String("route", rt),
+			slog.Int("status", status),
+			slog.Float64("duration_ms", float64(dur.Microseconds())/1000),
+			slog.Int64("bytes_in", in),
+			slog.Int("bytes_out", out),
+		)
 	}
+}
+
+// recovery turns a handler panic into a 500 and logs it as JSON with the
+// stack trace (Gin's default recovery prints plain text).
+func (s *Server) recovery() gin.HandlerFunc {
+	return gin.CustomRecoveryWithWriter(io.Discard, func(c *gin.Context, rec any) {
+		s.m.HTTPPanics.Inc()
+		s.log.Error("panic", "request_id", c.GetString(requestIDKey), "route", route(c), "panic", fmt.Sprint(rec), "stack", string(debug.Stack()))
+		fail(c, http.StatusInternalServerError, "internal error")
+	})
 }
 
 // securityHeaders locks pages down to same-origin assets and stops share URLs
@@ -152,33 +254,33 @@ type blobResponse struct {
 }
 
 // bindBlob validates a blob upload and returns a NewBlob plus its delete token.
-func (s *Server) bindBlob(c *gin.Context) (store.NewBlob, string, bool) {
+func (s *Server) bindBlob(c *gin.Context, kind string) (store.NewBlob, string, bool) {
+	reject := func(code int, reason, msg string) (store.NewBlob, string, bool) {
+		s.m.BlobsRejected.WithLabelValues(kind, reason).Inc()
+		fail(c, code, msg)
+		return store.NewBlob{}, "", false
+	}
 	var req blobRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		var mbe *http.MaxBytesError
 		if errors.As(err, &mbe) {
-			fail(c, http.StatusRequestEntityTooLarge, "body too large")
-		} else {
-			fail(c, http.StatusBadRequest, "invalid request: "+err.Error())
+			return reject(http.StatusRequestEntityTooLarge, "too_large", "body too large")
 		}
-		return store.NewBlob{}, "", false
+		return reject(http.StatusBadRequest, "invalid", "invalid request: "+err.Error())
 	}
 	if int64(len(req.Ciphertext)) > s.cfg.MaxBlob {
-		fail(c, http.StatusRequestEntityTooLarge, "ciphertext too large")
-		return store.NewBlob{}, "", false
+		return reject(http.StatusRequestEntityTooLarge, "too_large", "ciphertext too large")
 	}
 	if !bytes.HasPrefix(req.Ciphertext, []byte("age-encryption.org/v1\n")) {
 		// Guard against clients accidentally uploading plaintext.
-		fail(c, http.StatusBadRequest, "ciphertext must be an age file")
-		return store.NewBlob{}, "", false
+		return reject(http.StatusBadRequest, "not_age", "ciphertext must be an age file")
 	}
 	ttl := time.Duration(req.TTLSeconds) * time.Second
 	if req.TTLSeconds == 0 {
 		ttl = s.cfg.DefaultTTL
 	}
 	if ttl < minTTL || ttl > s.cfg.MaxTTL {
-		fail(c, http.StatusBadRequest, "ttl_seconds out of range")
-		return store.NewBlob{}, "", false
+		return reject(http.StatusBadRequest, "bad_ttl", "ttl_seconds out of range")
 	}
 	now := s.now()
 	tok := randToken()
@@ -189,7 +291,7 @@ func (s *Server) bindBlob(c *gin.Context) (store.NewBlob, string, bool) {
 }
 
 func (s *Server) internal(c *gin.Context, err error) {
-	s.log.Error("internal error", "route", c.FullPath(), "err", err)
+	s.log.Error("internal error", "request_id", c.GetString(requestIDKey), "route", route(c), "err", err)
 	fail(c, http.StatusInternalServerError, "internal error")
 }
 
@@ -204,6 +306,21 @@ func (s *Server) storeErr(c *gin.Context, err error) {
 	}
 }
 
+func (s *Server) created(kind string, nb store.NewBlob) {
+	s.m.BlobsCreated.WithLabelValues(kind, metrics.Bool(nb.Burn)).Inc()
+	s.m.BlobSize.WithLabelValues(kind).Observe(float64(len(nb.Ciphertext)))
+	s.m.BlobTTL.WithLabelValues(kind).Observe(nb.ExpiresAt.Sub(nb.CreatedAt).Seconds())
+}
+
+// deleteErr reports a failed deletion, counting a wrong delete token as an
+// authentication failure.
+func (s *Server) deleteErr(c *gin.Context, err error) {
+	if errors.Is(err, store.ErrForbidden) {
+		s.m.AuthFailures.WithLabelValues("bad_delete_token").Inc()
+	}
+	s.storeErr(c, err)
+}
+
 func toResponse(b *store.Blob) blobResponse {
 	return blobResponse{ID: b.ID, Ciphertext: b.Ciphertext, BurnAfterRead: b.Burn, CreatedAt: b.CreatedAt.UTC(), ExpiresAt: b.ExpiresAt.UTC()}
 }
@@ -211,7 +328,7 @@ func toResponse(b *store.Blob) blobResponse {
 // --- link shares ---
 
 func (s *Server) createShare(c *gin.Context) {
-	nb, tok, ok := s.bindBlob(c)
+	nb, tok, ok := s.bindBlob(c, metrics.Share)
 	if !ok {
 		return
 	}
@@ -219,6 +336,7 @@ func (s *Server) createShare(c *gin.Context) {
 		s.internal(c, err)
 		return
 	}
+	s.created(metrics.Share, nb)
 	c.JSON(http.StatusCreated, blobCreated{ID: nb.ID, DeleteToken: tok, ExpiresAt: nb.ExpiresAt.UTC()})
 }
 
@@ -228,6 +346,7 @@ func (s *Server) getShare(c *gin.Context) {
 		s.storeErr(c, err)
 		return
 	}
+	s.m.BlobsRead.WithLabelValues(metrics.Share, metrics.Bool(b.Burn)).Inc()
 	c.Header("Cache-Control", "no-store")
 	c.JSON(http.StatusOK, toResponse(b))
 }
@@ -235,13 +354,15 @@ func (s *Server) getShare(c *gin.Context) {
 func (s *Server) deleteShare(c *gin.Context) {
 	tok := c.GetHeader("X-Delete-Token")
 	if tok == "" {
+		s.m.AuthFailures.WithLabelValues("missing_delete_token").Inc()
 		fail(c, http.StatusUnauthorized, "missing X-Delete-Token")
 		return
 	}
 	if err := s.store.DeleteShare(c, c.Param("id"), hashToken(tok)); err != nil {
-		s.storeErr(c, err)
+		s.deleteErr(c, err)
 		return
 	}
+	s.m.BlobsDeleted.WithLabelValues(metrics.Share, "token").Inc()
 	c.Status(http.StatusNoContent)
 }
 
@@ -276,13 +397,14 @@ func (s *Server) registerAgent(c *gin.Context) {
 	}
 	id := envelope.AgentID(req.SignPub, req.AgeRecipient)
 	if err := s.verify(c, body, id, req.SignPub); err != nil {
-		fail(c, http.StatusUnauthorized, err.Error())
+		s.authFail(c, err)
 		return
 	}
 	if err := s.store.PutAgent(c, store.Agent{ID: id, SignPub: req.SignPub, AgeRecipient: req.AgeRecipient, CreatedAt: s.now()}); err != nil {
 		s.internal(c, err)
 		return
 	}
+	s.m.AgentRegistrations.Inc()
 	c.JSON(http.StatusCreated, agentBody{ID: id, SignPub: req.SignPub, AgeRecipient: req.AgeRecipient})
 }
 
@@ -300,10 +422,13 @@ func (s *Server) getAgent(c *gin.Context) {
 func (s *Server) postMessage(c *gin.Context) {
 	agentID := c.Param("id")
 	if _, err := s.store.GetAgent(c, agentID); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			s.m.BlobsRejected.WithLabelValues(metrics.Message, "unknown_recipient").Inc()
+		}
 		s.storeErr(c, err)
 		return
 	}
-	nb, tok, ok := s.bindBlob(c)
+	nb, tok, ok := s.bindBlob(c, metrics.Message)
 	if !ok {
 		return
 	}
@@ -313,6 +438,7 @@ func (s *Server) postMessage(c *gin.Context) {
 		return
 	}
 	if n >= s.cfg.MaxInbox {
+		s.m.BlobsRejected.WithLabelValues(metrics.Message, "inbox_full").Inc()
 		fail(c, http.StatusTooManyRequests, "inbox full")
 		return
 	}
@@ -321,6 +447,7 @@ func (s *Server) postMessage(c *gin.Context) {
 		s.internal(c, err)
 		return
 	}
+	s.created(metrics.Message, nb)
 	c.JSON(http.StatusCreated, blobCreated{ID: nb.ID, DeleteToken: tok, ExpiresAt: nb.ExpiresAt.UTC()})
 }
 
@@ -338,6 +465,7 @@ func (s *Server) listInbox(c *gin.Context) {
 		s.internal(c, err)
 		return
 	}
+	s.m.InboxListed.Inc()
 	out := make([]messageMeta, len(list))
 	for i, m := range list {
 		out[i] = messageMeta{ID: m.ID, Size: m.Size, BurnAfterRead: m.Burn, CreatedAt: m.CreatedAt.UTC(), ExpiresAt: m.ExpiresAt.UTC()}
@@ -351,6 +479,7 @@ func (s *Server) getMessage(c *gin.Context) {
 		s.storeErr(c, err)
 		return
 	}
+	s.m.BlobsRead.WithLabelValues(metrics.Message, metrics.Bool(b.Burn)).Inc()
 	c.Header("Cache-Control", "no-store")
 	c.JSON(http.StatusOK, toResponse(b))
 }
@@ -361,9 +490,10 @@ func (s *Server) deleteMessage(c *gin.Context) {
 	id := c.Param("msg_id")
 	if tok := c.GetHeader("X-Delete-Token"); tok != "" && c.GetHeader("Authorization") == "" {
 		if err := s.store.DeleteMessage(c, id, "", hashToken(tok)); err != nil {
-			s.storeErr(c, err)
+			s.deleteErr(c, err)
 			return
 		}
+		s.m.BlobsDeleted.WithLabelValues(metrics.Message, "token").Inc()
 		c.Status(http.StatusNoContent)
 		return
 	}
@@ -375,6 +505,7 @@ func (s *Server) deleteMessage(c *gin.Context) {
 		s.storeErr(c, err)
 		return
 	}
+	s.m.BlobsDeleted.WithLabelValues(metrics.Message, "recipient").Inc()
 	c.Status(http.StatusNoContent)
 }
 
@@ -382,15 +513,42 @@ func (s *Server) deleteMessage(c *gin.Context) {
 
 const agentKey = "acs.agent"
 
+var (
+	errAgentMismatch = errors.New("sigauth: agent mismatch")
+	errReplay        = errors.New("sigauth: replayed nonce")
+	errUnknownAgent  = errors.New("unknown agent")
+)
+
+// authFail answers 401 and counts the failure by reason.
+func (s *Server) authFail(c *gin.Context, err error) {
+	reason := "malformed"
+	switch {
+	case errors.Is(err, sigauth.ErrMissing):
+		reason = "missing"
+	case errors.Is(err, sigauth.ErrSkew):
+		reason = "clock_skew"
+	case errors.Is(err, sigauth.ErrBadSignature):
+		reason = "bad_signature"
+	case errors.Is(err, errAgentMismatch):
+		reason = "agent_mismatch"
+	case errors.Is(err, errReplay):
+		reason = "replay"
+	case errors.Is(err, errUnknownAgent):
+		reason = "unknown_agent"
+	}
+	s.m.AuthFailures.WithLabelValues(reason).Inc()
+	fail(c, http.StatusUnauthorized, err.Error())
+}
+
 func (s *Server) requireAgent(c *gin.Context) {
 	p, err := sigauth.Parse(c.GetHeader("Authorization"))
 	if err != nil {
-		fail(c, http.StatusUnauthorized, err.Error())
+		s.authFail(c, err)
 		return
 	}
 	a, err := s.store.GetAgent(c, p.Agent)
 	if errors.Is(err, store.ErrNotFound) {
-		fail(c, http.StatusUnauthorized, "unknown agent")
+		s.authFail(c, errUnknownAgent)
 		return
 	} else if err != nil {
 		s.internal(c, err)
@@ -402,7 +560,7 @@ func (s *Server) requireAgent(c *gin.Context) {
 		return
 	}
 	if err := s.verify(c, body, a.ID, a.SignPub); err != nil {
-		fail(c, http.StatusUnauthorized, err.Error())
+		s.authFail(c, err)
 		return
 	}
 	c.Set(agentKey, a.ID)
@@ -414,14 +572,14 @@ func (s *Server) verify(c *gin.Context, body []byte, wantAgent string, pub ed255
 		return err
 	}
 	if p.Agent != wantAgent {
-		return errors.New("sigauth: agent mismatch")
+		return errAgentMismatch
 	}
 	now := s.now()
 	if err := sigauth.Verify(p, pub, c.Request.Method, c.Request.URL.RequestURI(), body, now); err != nil {
 		return err
 	}
 	if !s.nonces.use(p.Agent+"/"+p.Nonce, now) {
-		return errors.New("sigauth: replayed nonce")
+		return errReplay
 	}
 	return nil
 }
@@ -442,6 +600,12 @@ func (n *nonceCache) use(key string, now time.Time) bool {
 	}
 	n.seen[key] = now
 	return true
+}
+
+func (n *nonceCache) len() int {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return len(n.seen)
 }
 
 func (n *nonceCache) gc(now time.Time) {

@@ -78,7 +78,18 @@ type Store interface {
 	DeleteMessage(ctx context.Context, id, agentID string, tokenHash []byte) error
 
 	PurgeExpired(ctx context.Context, now time.Time) (int64, error)
+	// Stats counts live (unexpired) rows for monitoring.
+	Stats(ctx context.Context, now time.Time) (Stats, error)
+	// DB exposes the connection pool, for its metrics.
+	DB() *sql.DB
 	Close() error
+}
+
+// Stats is a snapshot of what the store holds. Ciphertext sizes only.
+type Stats struct {
+	Shares, ShareBytes     int64
+	Messages, MessageBytes int64
+	Agents                 int64
 }
 
 type sqlStore struct{ db *sql.DB }
@@ -130,6 +141,20 @@ func Open(ctx context.Context, dsn string) (Store, error) {
 }
 
 func (s *sqlStore) Close() error { return s.db.Close() }
+
+func (s *sqlStore) DB() *sql.DB { return s.db }
+
+func (s *sqlStore) Stats(ctx context.Context, now time.Time) (Stats, error) {
+	var st Stats
+	err := s.db.QueryRowContext(ctx, `SELECT
+		(SELECT COUNT(*) FROM shares WHERE expires_at > $1),
+		(SELECT CAST(COALESCE(SUM(LENGTH(ciphertext)), 0) AS BIGINT) FROM shares WHERE expires_at > $1),
+		(SELECT COUNT(*) FROM messages WHERE expires_at > $1),
+		(SELECT CAST(COALESCE(SUM(LENGTH(ciphertext)), 0) AS BIGINT) FROM messages WHERE expires_at > $1),
+		(SELECT COUNT(*) FROM agents)`, unix(now)).
+		Scan(&st.Shares, &st.ShareBytes, &st.Messages, &st.MessageBytes, &st.Agents)
+	return st, err
+}
 
 func unix(t time.Time) int64 { return t.Unix() }
 

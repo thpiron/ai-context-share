@@ -93,6 +93,45 @@ The binaries aren't code-signed. If macOS Gatekeeper blocks the extension, sign 
 | `ACS_MAX_INBOX` / `-max-inbox` | `1000` | max live messages per inbox |
 | `ACS_PUBLIC_URL` / `-public-url` | from request | external URL shown on the web pages and in `install.sh` |
 | `ACS_DIST_DIR` / `-dist-dir` | none | directory of prebuilt `acs` binaries offered for download |
+| `ACS_METRICS_ADDR` / `-metrics-addr` | `:9090` | Prometheus `/metrics` listen address, separate from the API; empty disables it |
+| `ACS_LOG_FORMAT` / `-log-format` | `json` | `json` (one object per line on stderr) or `text` |
+| `ACS_LOG_LEVEL` / `-log-level` | `info` | `debug`, `info`, `warn` or `error` |
+
+## Observability
+
+**Logs** are JSON lines on stderr. Each request writes one `request` line: `request_id`, `method`, `route`, `status`, `duration_ms`, `bytes_in`, `bytes_out`. The `route` field is the route template, such as `/v1/shares/:id`.
+
+What the logs never contain:
+- the raw path, which holds share and message IDs;
+- the query string;
+- headers or bodies;
+- client IP addresses.
+
+An incoming `X-Request-ID` (up to 64 characters from `[A-Za-z0-9._-]`) is reused and echoed back. Otherwise the server generates one. Panics are logged as JSON with their stack trace, and internal errors carry the `request_id`.
+
+**Metrics** are served at `GET /metrics` on `ACS_METRICS_ADDR`, in the Prometheus or OpenMetrics format. They run on their own listener, so they are not reachable through the public API port. Keep that port private.
+
+| Metric | Labels | |
+|---|---|---|
+| `acs_http_requests_total` | `method`, `route`, `status` | requests |
+| `acs_http_request_duration_seconds` | `method`, `route` | latency histogram |
+| `acs_http_request_size_bytes`, `acs_http_response_size_bytes` | `method`, `route` | body size histograms |
+| `acs_http_requests_in_flight`, `acs_http_panics_total` | | |
+| `acs_blobs_created_total`, `acs_blobs_read_total` | `kind` (share/message), `burn` | |
+| `acs_blobs_deleted_total` | `kind`, `by` (token/recipient) | explicit deletions |
+| `acs_blobs_rejected_total` | `kind`, `reason` (too_large, invalid, not_age, bad_ttl, inbox_full, unknown_recipient) | refused uploads |
+| `acs_blob_size_bytes`, `acs_blob_ttl_seconds` | `kind` | histograms of stored ciphertext size and TTL |
+| `acs_inbox_list_total`, `acs_agent_registrations_total` | | |
+| `acs_auth_failures_total` | `reason` (missing, malformed, clock_skew, bad_signature, agent_mismatch, replay, unknown_agent, missing_delete_token, bad_delete_token) | |
+| `acs_purge_runs_total`, `acs_purge_errors_total`, `acs_purge_deleted_total`, `acs_purge_duration_seconds` | | expiry purger |
+| `acs_store_blobs`, `acs_store_blob_bytes` | `kind` | live rows and ciphertext bytes, queried at scrape time |
+| `acs_store_agents`, `acs_store_up`, `acs_store_stats_duration_seconds` | | |
+| `acs_downloads_total` | `file` | CLI binaries, checksums, extension, skill, install scripts |
+| `acs_nonce_cache_entries`, `acs_build_info` | `version`, `go_version` | |
+| `go_sql_*` | `db_name="acs"` | connection pool |
+| `go_*`, `process_*` | | Go runtime and process |
+
+Labels never hold IDs, tokens or content, so cardinality stays bounded and the metrics don't reveal who talks to whom.
 
 ## API
 

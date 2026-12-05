@@ -5,18 +5,24 @@ import (
 	"context"
 	"errors"
 	"flag"
+	"fmt"
+	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
 	"github.com/gin-gonic/gin"
 
+	"ai-context-share/internal/metrics"
 	"ai-context-share/internal/server"
 	"ai-context-share/internal/store"
+	"ai-context-share/internal/version"
 	"ai-context-share/internal/web"
 )
 
@@ -25,6 +31,50 @@ func env(key, def string) string {
 		return v
 	}
 	return def
+}
+
+// newLogger builds the process logger: JSON lines on stderr by default.
+func newLogger(format, level string) (*slog.Logger, error) {
+	var lv slog.Level
+	if err := lv.UnmarshalText([]byte(level)); err != nil {
+		return nil, fmt.Errorf("bad log level %q (want debug, info, warn or error)", level)
+	}
+	opts := &slog.HandlerOptions{Level: lv}
+	var h slog.Handler
+	switch strings.ToLower(format) {
+	case "json":
+		h = slog.NewJSONHandler(os.Stderr, opts)
+	case "text":
+		h = slog.NewTextHandler(os.Stderr, opts)
+	default:
+		return nil, fmt.Errorf("bad log format %q (want json or text)", format)
+	}
+	return slog.New(h).With("service", "acs-server", "version", version.Version), nil
+}
+
+// serve runs hs on ln until ctx is done, then shuts it down gracefully.
+func serve(ctx context.Context, hs *http.Server, ln net.Listener) error {
+	go func() {
+		<-ctx.Done()
+		sctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_ = hs.Shutdown(sctx)
+	}()
+	if err := hs.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		return err
+	}
+	return nil
+}
+
+// listen binds addr now, so a busy port fails at startup.
+func listen(log *slog.Logger, what, addr string) net.Listener {
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		log.Error("listen", "server", what, "addr", addr, "err", err)
+		os.Exit(1)
+	}
+	log.Info("listening", "server", what, "addr", ln.Addr().String())
+	return ln
 }
 
 func main() {
@@ -44,9 +94,20 @@ func main() {
 	flag.IntVar(&maxInbox, "max-inbox", maxInbox, "max live messages per inbox (ACS_MAX_INBOX)")
 	publicURL := flag.String("public-url", env("ACS_PUBLIC_URL", ""), "external base URL shown on the web pages (ACS_PUBLIC_URL; default: from request)")
 	distDir := flag.String("dist-dir", env("ACS_DIST_DIR", ""), "directory of prebuilt acs binaries to offer for download (ACS_DIST_DIR)")
+	metricsAddr := flag.String("metrics-addr", env("ACS_METRICS_ADDR", ":9090"), "Prometheus /metrics listen address, separate from the API; empty disables (ACS_METRICS_ADDR)")
+	logFormat := flag.String("log-format", env("ACS_LOG_FORMAT", "json"), "log format: json or text (ACS_LOG_FORMAT)")
+	logLevel := flag.String("log-level", env("ACS_LOG_LEVEL", "info"), "log level: debug, info, warn or error (ACS_LOG_LEVEL)")
 	flag.Parse()
 
-	log := slog.New(slog.NewJSONHandler(os.Stderr, nil))
+	log, err := newLogger(*logFormat, *logLevel)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "acs-server:", err)
+		os.Exit(2)
+	}
+	// Route the standard library logger (used by net/http and some
+	// dependencies) through the same JSON handler.
+	slog.SetDefault(log)
+	errLog := slog.NewLogLogger(log.Handler(), slog.LevelWarn)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
@@ -58,26 +119,36 @@ func main() {
 	defer st.Close()
 
 	gin.SetMode(gin.ReleaseMode)
+	gin.DefaultWriter, gin.DefaultErrorWriter = io.Discard, errLog.Writer()
+	m := metrics.New(version.Version)
+	m.WatchStore(st, 5*time.Second)
 	cfg := server.Config{MaxBlob: maxBlob, DefaultTTL: min(def.DefaultTTL, maxTTL), MaxTTL: maxTTL, MaxInbox: maxInbox}
-	ui, err := web.New(web.Config{PublicURL: *publicURL, DistDir: *distDir})
+	ui, err := web.New(web.Config{PublicURL: *publicURL, DistDir: *distDir, OnDownload: func(f string) { m.Downloads.WithLabelValues(f).Inc() }})
 	if err != nil {
 		log.Error("web ui", "err", err)
 		os.Exit(1)
 	}
 	log.Info("web ui ready", "binaries", len(ui.Binaries()))
-	srv := server.New(st, cfg, log)
+	srv := server.New(st, cfg, log, server.WithMetrics(m))
 	go srv.RunPurger(ctx, time.Minute)
 
-	hs := &http.Server{Addr: *addr, Handler: srv.Router(ui.Register), ReadHeaderTimeout: 10 * time.Second, ReadTimeout: time.Minute, WriteTimeout: time.Minute}
-	go func() {
-		<-ctx.Done()
-		sctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		_ = hs.Shutdown(sctx)
-	}()
-	log.Info("listening", "addr", *addr)
-	if err := hs.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+	if *metricsAddr != "" {
+		mux := http.NewServeMux()
+		mux.Handle("GET /metrics", m.Handler())
+		mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("ok\n")) })
+		ms := &http.Server{Handler: mux, ErrorLog: errLog, ReadHeaderTimeout: 10 * time.Second, WriteTimeout: time.Minute}
+		mln := listen(log, "metrics", *metricsAddr)
+		go func() {
+			if err := serve(ctx, ms, mln); err != nil {
+				log.Error("metrics server", "err", err)
+			}
+		}()
+	}
+
+	hs := &http.Server{Handler: srv.Router(ui.Register), ErrorLog: errLog, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: time.Minute, WriteTimeout: time.Minute}
+	if err := serve(ctx, hs, listen(log, "api", *addr)); err != nil {
 		log.Error("serve", "err", err)
 		os.Exit(1)
 	}
+	log.Info("stopped")
 }

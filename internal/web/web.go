@@ -48,6 +48,10 @@ type Config struct {
 	// DistDir holds prebuilt acs binaries named acs-<os>-<arch>[.exe].
 	// Empty disables downloads.
 	DistDir string
+	// OnDownload, if set, is called with the file name of each successful
+	// download (a fixed set of names: binaries, checksums, extension, skill,
+	// install scripts), for metrics.
+	OnDownload func(file string)
 }
 
 // Binary is a downloadable acs build.
@@ -351,12 +355,20 @@ func (h *Handler) sharePage(c *gin.Context) {
 	h.render(c, "share.html", d)
 }
 
+func (h *Handler) downloaded(file string) {
+	if h.cfg.OnDownload != nil {
+		h.cfg.OnDownload(file)
+	}
+}
+
 func (h *Handler) skillMD(c *gin.Context) {
+	h.downloaded("SKILL.md")
 	c.Header("Content-Disposition", `attachment; filename="SKILL.md"`)
 	c.Data(http.StatusOK, "text/markdown; charset=utf-8", skill.SKILL)
 }
 
 func (h *Handler) skillZipHandler(c *gin.Context) {
+	h.downloaded(skill.Name + ".zip")
 	c.Header("Content-Disposition", `attachment; filename="`+skill.Name+`.zip"`)
 	c.Data(http.StatusOK, "application/zip", h.skillZip)
 }
@@ -369,6 +381,7 @@ func (h *Handler) installScript(name, contentType string) gin.HandlerFunc {
 			c.AbortWithError(http.StatusInternalServerError, err)
 			return
 		}
+		h.downloaded(strings.TrimSuffix(name, ".tmpl"))
 		c.Data(http.StatusOK, contentType, buf.Bytes())
 	}
 }
@@ -383,16 +396,19 @@ func (h *Handler) download(c *gin.Context) {
 			c.AbortWithError(http.StatusInternalServerError, err)
 			return
 		}
+		h.downloaded(name)
 		c.Header("Content-Disposition", `attachment; filename="`+mcpb.FileName+`"`)
 		c.Data(http.StatusOK, "application/zip", b)
 		return
 	}
 	if name == "SHA256SUMS" && len(h.binaries) > 0 {
+		h.downloaded(name)
 		c.Data(http.StatusOK, "text/plain; charset=utf-8", h.sums)
 		return
 	}
 	for _, b := range h.binaries {
 		if b.File == name { // only names found by scanDist, never user paths
+			h.downloaded(b.File)
 			c.FileAttachment(filepath.Join(h.cfg.DistDir, b.File), b.File)
 			return
 		}
