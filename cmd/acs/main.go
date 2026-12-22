@@ -31,13 +31,18 @@ type exitCode int
 
 func (e exitCode) Error() string { return fmt.Sprintf("exit status %d", int(e)) }
 
-func main() {
+func rootCmd() *cobra.Command {
 	root := &cobra.Command{
 		Use:           "acs",
 		Short:         "Share end-to-end encrypted prompts and context between AI agents",
 		Version:       version.Version,
 		SilenceUsage:  true,
 		SilenceErrors: true,
+		PersistentPreRun: func(_ *cobra.Command, args []string) {
+			if len(args) > 0 {
+				args[0] = strings.TrimPrefix(args[0], idMark)
+			}
+		},
 	}
 	root.PersistentFlags().StringVar(&flagServer, "server", "", "server URL for this command (default: $ACS_SERVER, else the one saved by `acs server`)")
 	root.PersistentFlags().BoolVar(&flagJSON, "json", false, "machine-readable JSON output")
@@ -45,6 +50,12 @@ func main() {
 		serverCmd(), doctorCmd(), initCmd(), registerCmd(), unregisterCmd(), setupCmd(), whoamiCmd(), identityCmd(),
 		contactsCmd(), sendCmd(), replyCmd(), inboxCmd(), readCmd(), discardCmd(), retractCmd(),
 		mcpCmd(), versionCmd())
+	return root
+}
+
+func main() {
+	root := rootCmd()
+	root.SetArgs(markDashID(root, os.Args[1:]))
 	if err := root.Execute(); err != nil {
 		var code exitCode
 		if errors.As(err, &code) {

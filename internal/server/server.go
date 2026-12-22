@@ -267,10 +267,16 @@ func fail(c *gin.Context, code int, msg string) {
 	c.AbortWithStatusJSON(code, gin.H{"error": msg})
 }
 
+// randToken returns a random URL-safe ID or token. It never starts with '-',
+// so it can be passed as a command-line argument without being read as a flag.
 func randToken() string {
 	b := make([]byte, 16)
-	_, _ = rand.Read(b)
-	return base64.RawURLEncoding.EncodeToString(b)
+	for {
+		_, _ = rand.Read(b)
+		if t := base64.RawURLEncoding.EncodeToString(b); t[0] != '-' {
+			return t
+		}
+	}
 }
 
 func hashToken(t string) []byte { h := sha256.Sum256([]byte(t)); return h[:] }

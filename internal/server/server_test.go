@@ -322,3 +322,12 @@ func TestIdleAgentPurge(t *testing.T) {
 		t.Fatalf("purged with AgentMaxIdle=0: %d", code)
 	}
 }
+
+// IDs and tokens are typed on the command line: a leading '-' would be read as a flag.
+func TestRandTokenNeverStartsWithDash(t *testing.T) {
+	for range 10000 {
+		if tok := randToken(); tok[0] == '-' || len(tok) != 22 {
+			t.Fatalf("bad token %q", tok)
+		}
+	}
+}
